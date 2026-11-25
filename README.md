@@ -1,5 +1,7 @@
 # CoreVideo Edge
 
+**[CoreVideo Edge product page](https://corevideo.io/edge/)**
+
 A second (or Nth) Windows machine that joins the **same Zoom meeting** as
 CoreVideo Pro under **its own Zoom account**, so it has its own downlink
 budget, subscribes to the guests Pro is **not** pulling, and records each one
