@@ -11,7 +11,8 @@ public sealed class MonitorFitTests
     {
         var columns = Math.Max(1, (int)Math.Floor(width / item));
         var rows = (int)Math.Ceiling(count / (double)columns);
-        var tileHeight = (item - MonitorView.TileMargin) * 9 / 16 + strip + MonitorView.TileMargin;
+        var chrome = MonitorView.TileMargin + MonitorView.TileBorder;
+        var tileHeight = Math.Ceiling((item - chrome) * 9 / 16) + strip + chrome;  // layout rounds the picture up
         return (columns, rows, rows * tileHeight);
     }
 

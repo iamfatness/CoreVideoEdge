@@ -154,6 +154,21 @@ file in the same change as any substantive work.
 - **`IsoMp4WriterTest` line 220 is timing-flaky** (121 vs 120 frames, about
   1 run in 3 on this box, seen before any Comms code). Untriaged.
 
+## Laws learned 2026-11-27 (Monitor layout crash)
+
+- **A size computed in `LayoutUpdated` must not read back a value that moves
+  with the size it sets.** Live crash, 8 guests: `MonitorView.StripHeight`
+  inferred the strip as tile height minus a computed 16:9 picture; the tile
+  height is rounded to whole pixels, so the estimate changed with the width
+  and `FitTiles` flipped ItemWidth 440 -> 441 -> 440 every pass until
+  Avalonia threw "Infinite layout loop detected" (any 8-tile window 1000 px
+  tall, widths ~1357-1771). The strip is now measured directly (the
+  `ContentControl.strip` in the tile). `MonitorLayoutSettlesTests` renders the
+  real window headless at the sizes that looped.
+- **Layout rounding rounds the picture height up.** `BestItemWidth` sizes the
+  picture from a whole-pixel room and counts the tile border (`TileBorder`);
+  without both, a 3-row grid overflowed 1 px per row and showed a scrollbar.
+
 ## Lifted code: keep it lifted
 
 `native/src/modules|core|rpc`, `native/zoom-engine/`, `app/CoreVideoEdge.Core/Lifted`

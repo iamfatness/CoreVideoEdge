@@ -116,7 +116,7 @@
                     AutomationProperties.Name="{Binding AccessibleName}" AutomationProperties.LiveSetting="Polite">
               <StackPanel>
                 <ContentControl Content="{Binding}" ContentTemplate="{StaticResource VideoArea}" />
-                <ContentControl Content="{Binding}" ContentTemplate="{StaticResource Strip}" />
+                <ContentControl Classes="strip" Content="{Binding}" ContentTemplate="{StaticResource Strip}" />
               </StackPanel>
             </Button>
           </DataTemplate>
