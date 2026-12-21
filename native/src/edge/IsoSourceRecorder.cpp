@@ -1,3 +1,4 @@
+#include "edge/Utf8Path.h"
 #include "edge/IsoSourceRecorder.h"
 #ifdef EDGE_STALL_LAB
 #include "Stall.h"
@@ -58,7 +59,7 @@ bool IsoSourceRecorder::start(const IsoSourceConfig& config, std::string& error)
     health_.slot = config.slot;
     health_.displayName = config.displayName;
     health_.participantId = config.participantId;
-    health_.path = config.path.string();
+    health_.path = utf8Path(config.path);
     health_.state = "opening";
   }
   stopRequested_ = false;

@@ -1,0 +1,97 @@
+#include "TestHarness.h"
+#include "edge/TakeJournal.h"
+#include <fstream>
+
+namespace {
+namespace fs = std::filesystem;
+using corevideo::edge::TakeJournal;
+using corevideo::rpc::Json;
+
+struct Fixture {
+  fs::path root = fs::temp_directory_path() / ("edge-journal-" + std::to_string(GetCurrentProcessId()) + "-" +
+                                               std::to_string(GetTickCount64()));
+  fs::path dir = root / L"take-\u0394";
+  fs::path index = root / "pending";
+  fs::path events = dir / "take.events.jsonl";
+  Fixture() {
+    if (!fs::create_directory(root) || !fs::create_directory(dir)) throw std::runtime_error("fixture collision");
+  }
+  ~Fixture() { std::error_code ec; fs::remove_all(root, ec); }
+  bool owned() const {
+    auto file = CreateFileW((dir / ".take.lock").c_str(), GENERIC_READ, 0, nullptr, OPEN_EXISTING, 0, nullptr);
+    if (file == INVALID_HANDLE_VALUE) return GetLastError() == ERROR_SHARING_VIOLATION;
+    CloseHandle(file);
+    return false;
+  }
+};
+}  // namespace
+
+TEST(TakeJournal, RegistersAndLocksBeforeCaptureThenFlushesInOrder) {
+  Fixture f;
+  TakeJournal journal;
+  ASSERT_TRUE(journal.open(f.index, f.dir, "abcd", {{"slots", Json::Array{1}}}));
+  EXPECT_TRUE(f.owned());
+  EXPECT_TRUE(fs::file_size(f.events) > 0);
+  EXPECT_TRUE(fs::exists(f.index / "abcd.json"));
+  TakeJournal second;
+  EXPECT_FALSE(second.open(f.index, f.dir, "2222", {}));
+  EXPECT_FALSE(fs::exists(f.index / "2222.json"));
+  journal.post("started", 0, {});
+  journal.post("gap-start", 1000, {{"reason", "video-unavailable"}}, 1);
+  ASSERT_TRUE(journal.finish(true, 2100, {{"reason", "operator"}}));
+  EXPECT_FALSE(f.owned());
+  EXPECT_FALSE(fs::exists(f.index / "abcd.json"));
+  std::ifstream in(f.events);
+  std::string line;
+  for (int i = 1; i <= 4; ++i) {
+    ASSERT_TRUE(std::getline(in, line));
+    const auto row = Json::parse(line);
+    ASSERT_TRUE(row);
+    EXPECT_EQ(row->getNumber("seq"), i);
+    EXPECT_EQ(row->getString("takeId"), "abcd");
+    if (i == 3) EXPECT_EQ(row->getNumber("slot"), 1);
+    if (i == 4) EXPECT_EQ(row->getString("type"), "closed");
+  }
+  EXPECT_FALSE(std::getline(in, line));
+}
+
+TEST(TakeJournal, RetainsInterruptedRegistrationAndRefusesIndexCollisions) {
+  Fixture f;
+  {
+    TakeJournal journal;
+    ASSERT_TRUE(journal.open(f.index, f.dir, "aaaa", {}));
+    journal.post("started", 0, {});
+  }
+  EXPECT_FALSE(f.owned());
+  EXPECT_TRUE(fs::exists(f.index / "aaaa.json"));
+  const auto other = f.root / "other";
+  fs::create_directory(other);
+  TakeJournal reused;
+  EXPECT_FALSE(reused.open(f.index, other, "aaaa", {}));
+  EXPECT_FALSE(fs::exists(other / "take.events.jsonl"));
+  EXPECT_FALSE(reused.open(f.index, other, "../wrong", {}));
+}
+
+TEST(TakeJournal, JournalFailureKeepsPendingEntryDespiteCompletedFiles) {
+  Fixture f;
+  TakeJournal journal;
+  ASSERT_TRUE(journal.open(f.index, f.dir, "1111", {}));
+  journal.post("checkpoint", 1000, {{"overflow", std::string(66000, 'x')}});
+  EXPECT_FALSE(journal.finish(true, 2500, {}));
+  EXPECT_TRUE(journal.failed());
+  EXPECT_TRUE(fs::exists(f.index / "1111.json"));
+  EXPECT_FALSE(f.owned());
+}
+
+TEST(TakeJournal, ManifestCollisionPreservesBothExistingPaths) {
+  Fixture f;
+  const auto manifest = f.dir / "manifest.json";
+  ASSERT_TRUE(corevideo::edge::saveManifest(manifest, "original"));
+  std::ofstream(f.dir / "manifest.json.tmp") << "existing";
+  EXPECT_FALSE(corevideo::edge::saveManifest(manifest, "replacement"));
+  std::string a, b;
+  std::ifstream(manifest) >> a;
+  std::ifstream(f.dir / "manifest.json.tmp") >> b;
+  EXPECT_EQ(a, std::string("original"));
+  EXPECT_EQ(b, std::string("existing"));
+}

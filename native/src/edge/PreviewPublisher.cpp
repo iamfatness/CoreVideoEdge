@@ -1,4 +1,5 @@
 #include "edge/PreviewPublisher.h"
+#include "edge/Utf8Path.h"
 
 #include "core/BoundedAsyncLog.h"
 #include "modules/ZoomEngineClient.h"
@@ -150,7 +151,7 @@ PreviewPublisher::~PreviewPublisher() { stop(); }
 std::filesystem::path PreviewPublisher::defaultDir() {
   std::filesystem::path base;
 #if defined(_WIN32)
-  if (const char* local = std::getenv("LOCALAPPDATA")) base = std::filesystem::path(local) / "CoreVideoEdge";
+  if (const wchar_t* local = _wgetenv(L"LOCALAPPDATA")) base = std::filesystem::path(local) / "CoreVideoEdge";
 #elif defined(__APPLE__)
   if (const char* home = std::getenv("HOME")) base = std::filesystem::path(home) / "Library" / "Caches" / "CoreVideoEdge";
 #else
@@ -191,7 +192,7 @@ bool PreviewPublisher::start(const std::filesystem::path& dir, std::string& erro
   ec.clear();
   std::filesystem::create_directories(dir, ec);
   if (ec) {
-    error = "could not create the preview folder " + dir.string() + " (" + ec.message() + ")";
+    error = "could not create the preview folder " + utf8Path(dir) + " (" + ec.message() + ")";
     return false;
   }
   dir_ = dir;

@@ -112,26 +112,26 @@ std::string IsoSession::prepare(const IsoSessionRequest& request, const std::ato
   if (request.folder.empty()) return "Choose a record folder first.";
   std::error_code ec;
   const auto folder = std::filesystem::absolute(request.folder, ec);
-  if (ec) return "The record folder path is not valid: " + request.folder.string();
+  if (ec) return "The record folder path is not valid: " + utf8Path(request.folder);
   std::filesystem::create_directories(folder, ec);
   if (ec || !std::filesystem::is_directory(folder)) {
-    return "Cannot use record folder " + folder.string() + ": " + (ec ? ec.message() : "not a directory") + ".";
+    return "Cannot use record folder " + utf8Path(folder) + ": " + (ec ? ec.message() : "not a directory") + ".";
   }
 #ifdef EDGE_STALL_LAB
   lab::block("disk", 2);
 #endif
   const auto space = std::filesystem::space(folder, ec);
   if (cancelled.load()) return "Opening cancelled.";
-  if (ec) return "Cannot read free space for " + folder.string() + ": " + ec.message() + ".";
+  if (ec) return "Cannot read free space for " + utf8Path(folder) + ": " + ec.message() + ".";
   const auto disk = estimateDisk(space.available, request.sources.size(), request.writer);
   if (!disk.refusal.empty()) return disk.refusal;
 
-  auto dir = folder / sessionFolderName(request.prefix, naming::sessionTimestampFolder());
+  auto dir = folder / pathFromUtf8(sessionFolderName(request.prefix, naming::sessionTimestampFolder()));
   for (int n = 2; std::filesystem::exists(dir) && n < 100; ++n) {
-    dir = folder / (sessionFolderName(request.prefix, naming::sessionTimestampFolder()) + "-" + std::to_string(n));
+    dir = folder / pathFromUtf8(sessionFolderName(request.prefix, naming::sessionTimestampFolder()) + "-" + std::to_string(n));
   }
   if (!std::filesystem::create_directory(dir, ec) || ec) {
-    return "Cannot create the session folder " + dir.string() + ": " + (ec ? ec.message() : "already exists") + ".";
+    return "Cannot create the session folder " + utf8Path(dir) + ": " + (ec ? ec.message() : "already exists") + ".";
   }
   {
     // Prove we can write here before announcing a take.
@@ -140,8 +140,8 @@ std::string IsoSession::prepare(const IsoSessionRequest& request, const std::ato
     out << "ok";
     out.close();
     if (!out || !std::filesystem::exists(probe)) {
-      std::filesystem::remove_all(dir, ec);
-      return "The record folder is not writable: " + folder.string() + ".";
+      std::filesystem::remove(dir, ec);  // never recursively delete a populated take directory
+      return "The record folder is not writable: " + utf8Path(folder) + ".";
     }
     std::filesystem::remove(probe, ec);
   }
@@ -154,6 +154,19 @@ std::string IsoSession::prepare(const IsoSessionRequest& request, const std::ato
   recorders_.clear();
   participantHistory_.clear();
 
+  Json::Array intended;
+  int number = 0;
+  for (const auto& source : request.sources) {
+    const auto file = isoFileName(++number, source.displayName, "slot" + std::to_string(source.slot));
+    files_.push_back(dir / pathFromUtf8(file));
+    intended.emplace_back(Json::Object{{"slot", source.slot}, {"bindingGeneration", 1}, {"file", file}});
+  }
+  if (!journal_.open(TakeJournal::defaultIndex(), dir, request.takeId,
+                     {{"slots", Json(std::move(intended))}, {"utc", utcNowIso8601()}}))
+    return "Could not register recovery metadata. Check local app data and the recording drive.";
+  gaps_.assign(request.sources.size(), {});
+  stopReason_.clear();
+  elapsedAtStop_ = 0;
   std::string failure;
   std::vector<std::future<std::string>> opening;
   int index = 0;
@@ -169,8 +182,7 @@ std::string IsoSession::prepare(const IsoSessionRequest& request, const std::ato
     config.slotUuid = source.slotUuid;
     config.participantId = source.participantId;
     config.displayName = source.displayName;
-    config.path = dir / isoFileName(index, source.displayName, "zoom" + std::to_string(source.participantId));
-    files_.push_back(config.path);
+    config.path = files_[index - 1];
     growth_.emplace_back();
     config.shmPrefix = request_.shmPrefix;
     config.isoRingEpoch = request_.isoRingEpoch;
@@ -230,7 +242,7 @@ std::vector<IsoSourceHealth> IsoSession::progress() const {
 }
 
 void IsoSession::cancelPrepared() {
-  if (active_ || recorders_.empty()) return;
+  if (active_) return;
 #ifdef EDGE_ISO_PROCESS
   for (auto& recorder : recorders_) recorder->cancelPrepared();
 #else
@@ -238,6 +250,7 @@ void IsoSession::cancelPrepared() {
   for (auto& recorder : recorders_) recorder->stop(now);
 #endif
   if (released()) recorders_.clear();
+  journal_.finish(false, 0, {{"reason", "open-not-completed"}});
 }
 
 bool IsoSession::released() const {
@@ -253,15 +266,20 @@ void IsoSession::begin(std::int64_t epoch100ns) {
   // Taken after every file is open: no file's head waits on another's setup.
   epoch100ns_ = epoch100ns;
   startedUtc_ = utcNowIso8601();
+  checkpointAt_ = epoch100ns_;
+  journal_.post("started", 0, {{"startedUtc", startedUtc_}});
   for (auto& recorder : recorders_) recorder->begin(epoch100ns_);
   active_ = true;
   writeManifest(false);
-  core::nativeLogf("[iso] take started: %s (%zu ISO)\n", sessionDir_.string().c_str(), recorders_.size());
+  core::nativeLogf("[iso] take started: %s (%zu ISO)\n", utf8Path(sessionDir_).c_str(), recorders_.size());
 }
 
-void IsoSession::stop(std::int64_t stopAt) {
+void IsoSession::stop(std::int64_t stopAt, std::string reason) {
   if (!active_) return;
   if (!stopAt) stopAt = steadyNow100ns();
+  stopReason_ = std::move(reason);
+  elapsedAtStop_ = std::max<std::int64_t>(0, (stopAt - epoch100ns_) / 10'000);
+  journal_.post("stopping", elapsedAtStop_, {{"reason", stopReason_}});
   std::vector<std::future<void>> stopping;
   for (auto& recorder : recorders_) {
     stopping.push_back(std::async(std::launch::async, [this, worker = recorder.get(), stopAt] {
@@ -275,8 +293,11 @@ void IsoSession::stop(std::int64_t stopAt) {
   volumeWarning_.clear();
   stoppedUtc_ = utcNowIso8601();
   writeManifest(true);
+  const bool complete = manifestError_.empty() && allIsosFinalized(health()) && released();
+  journal_.finish(complete, elapsedAtStop_, {{"reason", stopReason_}, {"stoppedUtc", stoppedUtc_},
+      {"manifestCommitted", manifestError_.empty()}});
   active_ = false;
-  core::nativeLogf("[iso] take stopped: %s\n", sessionDir_.string().c_str());
+  core::nativeLogf("[iso] take stopped: %s\n", utf8Path(sessionDir_).c_str());
 }
 
 std::vector<IsoSourceHealth> IsoSession::health() const {
@@ -294,7 +315,35 @@ std::vector<IsoSourceHealth> IsoSession::health() const {
   return out;
 }
 
+void IsoSession::checkpoint(std::int64_t now) {
+  if (now - checkpointAt_ < 10'000'000) return;
+  checkpointAt_ = now;
+  const auto elapsed = (now - epoch100ns_) / 10'000;
+  Json::Array streams;
+  const auto current = health();
+  for (size_t i = 0; i < current.size(); ++i) {
+    const auto& h = current[i];
+    const std::string gap = h.state == "failed" ? "writer-failed" : h.heartbeatAgeMs >= 5000 ? "writer-stalled"
+        : h.msSinceVideo > 3000 || (h.msSinceVideo < 0 && elapsed > 5000) ? "video-unavailable" : "";
+    if (gaps_[i] != gap) {
+      if (!gaps_[i].empty()) journal_.post("gap-end", elapsed, {{"reason", gaps_[i]}}, h.slot);
+      if (!gap.empty()) journal_.post("gap-start", elapsed, {{"reason", gap}}, h.slot);
+      gaps_[i] = gap;
+    }
+    Json::Object stream{{"slot", h.slot}, {"bindingGeneration", static_cast<double>(participantHistory_[i].size())},
+                        {"state", h.state}, {"videoFrames", static_cast<double>(h.videoFrames)},
+                        {"videoLost", static_cast<double>(h.videoLost)}, {"videoDropped", static_cast<double>(h.videoDropped)},
+                        {"heldRepeats", static_cast<double>(h.heldRepeats)}, {"audioSamples", static_cast<double>(h.audioSamples)},
+                        {"silenceSamples", static_cast<double>(h.silenceSamples)},
+                        {"audioLostPackets", static_cast<double>(h.audioLostPackets)}};
+    if (!h.probeFailed && h.observedBytes >= 0) stream.emplace("observedBytes", static_cast<double>(h.observedBytes));
+    streams.emplace_back(std::move(stream));
+  }
+  journal_.post("checkpoint", elapsed, {{"streams", Json(std::move(streams))}});
+}
+
 void IsoSession::pollStorage(bool probe) {
+  checkpoint(steadyNow100ns());
   using namespace std::chrono_literals;
   if (manifestWrite_.valid() && manifestWrite_.wait_for(0ms) == std::future_status::ready) {
     manifestError_ = manifestWrite_.get();
@@ -369,6 +418,8 @@ void IsoSession::rebind(int slot, std::uint32_t participantId) {
     if (request_.sources[i].slot != slot) continue;
     recorders_[i]->setParticipant(participantId);
     participantHistory_[i].push_back(participantId);
+    journal_.post("binding", (steadyNow100ns() - epoch100ns_) / 10'000,
+                  {{"bindingGeneration", static_cast<double>(participantHistory_[i].size())}}, slot);
   }
   if (active_) writeManifest(false);
 }
@@ -391,7 +442,7 @@ void IsoSession::writeManifest(bool final) {
         {"sourceId", "zoom:" + std::to_string(participantHistory_[i].front())},
         {"kind", "zoom-participant"},
         {"name", h.displayName},
-        {"file", std::filesystem::path(h.path).filename().string()},
+        {"file", utf8Path(files_[i].filename())},
         {"zoomUserIds", Json(std::move(ids))},
         {"state", h.state},
         {"frameRate", request_.sources[i].constantFps > 0
@@ -420,7 +471,7 @@ void IsoSession::writeManifest(bool final) {
   Json::Object manifest{
       {"product", "CoreVideo Edge"},
       {"version", EDGE_VERSION},
-      {"session", sessionDir_.filename().string()},
+      {"session", utf8Path(sessionDir_.filename())},
       {"node", request_.nodeName},
       {"meetingId", request_.meetingId},
       {"startedUtc", startedUtc_},
@@ -447,17 +498,27 @@ void IsoSession::writeManifest(bool final) {
       }},
       {"isos", Json(std::move(isos))},
   };
-  if (final) manifest.emplace("stoppedUtc", stoppedUtc_);
+  manifest.emplace("takeId", request_.takeId);
+  Json::Array failed, openGaps;
+  for (size_t i = 0; i < healths.size(); ++i) {
+    const auto& h = healths[i];
+    if (final && (h.state != "finalized" || h.bytes <= 0)) failed.emplace_back(h.slot);
+    if (!gaps_[i].empty()) openGaps.emplace_back(Json::Object{{"slot", h.slot}, {"reason", gaps_[i]}});
+  }
+  Json::Object outcome{{"schemaVersion", 1}, {"verification", "unverified"},
+                       {"failedSlots", Json(std::move(failed))}, {"openGaps", Json(std::move(openGaps))}};
+  if (final) {
+    manifest.emplace("stoppedUtc", stoppedUtc_);
+    outcome.emplace("stopReason", stopReason_);
+    outcome.emplace("elapsedMs", static_cast<double>(elapsedAtStop_));
+    if (stopReason_ != "operator" && stopReason_ != "quit")
+      outcome.emplace("warning", "Take interrupted. Verify the duration before handoff.");
+  }
+  manifest.emplace("outcome", Json(std::move(outcome)));
   const auto path = sessionDir_ / "manifest.json";
   auto save = [path, text = Json(std::move(manifest)).stringify()]() -> std::string {
-    const auto temp = path.parent_path() / "manifest.json.tmp";
-    std::ofstream out(temp, std::ios::binary | std::ios::trunc);
-    out << text << "\n";
-    out.close();
-    std::error_code ec;
-    if (out) std::filesystem::rename(temp, path, ec);
-    if (out && !ec) return {};
-    const auto error = "Could not write " + path.string() + (ec ? ": " + ec.message() : std::string()) + ".";
+    if (saveManifest(path, text)) return {};
+    const auto error = "Could not write " + utf8Path(path) + ".";
     core::nativeLogf("[iso] %s\n", error.c_str());
     return error;
   };

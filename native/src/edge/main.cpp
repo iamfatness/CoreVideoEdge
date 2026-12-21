@@ -36,24 +36,24 @@ void usage() {
 
 }  // namespace
 
-int main(int argc, char** argv) {
+int wmain(int argc, wchar_t** argv) {
   using namespace corevideo::edge;
   EdgeOptions options;
   const auto dir = exeDir();
-  options.enginePath = (dir / "corevideo-zoom-engine.exe").string();
+  options.enginePath = utf8Path(dir / "corevideo-zoom-engine.exe");
   for (int i = 1; i < argc; ++i) {
-    const std::string arg = argv[i];
-    if (arg == "--config" && i + 1 < argc) {
-      options.configPath = argv[++i];
-    } else if (arg == "--engine" && i + 1 < argc) {
+    const std::wstring arg = argv[i];
+    if (arg == L"--config" && i + 1 < argc) {
+      options.configPath = utf8Path(argv[++i]);
+    } else if (arg == L"--engine" && i + 1 < argc) {
 #ifdef EDGE_STALL_LAB
       return 2;
 #endif
-      options.enginePath = argv[++i];
-    } else if (arg == "--fake") {
+      options.enginePath = utf8Path(argv[++i]);
+    } else if (arg == L"--fake") {
       options.fakeEngine = true;
-      options.enginePath = (dir / "corevideo-zoom-engine-fake.exe").string();
-    } else if (arg == "--version") {
+      options.enginePath = utf8Path(dir / "corevideo-zoom-engine-fake.exe");
+    } else if (arg == L"--version") {
       std::cout << "corevideo-edge " << EDGE_VERSION << "\n";
       return 0;
     } else {

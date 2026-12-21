@@ -104,6 +104,32 @@ try {
   saveReport();
   process.exit(2);
 }
+function checkJournal(dir, manifest, expected) {
+  if (!fake) return;
+  const id = manifest.takeId;
+  if (!check(/^\{[A-Fa-f0-9-]{36}\}$/.test(id), 'manifest has a take ID')) return;
+  const index = join(env.LOCALAPPDATA, 'CoreVideoEdge', 'pending', id + '.json');
+  check(existsSync(index) === (expected !== 'closed'), 'pending registration matches the terminal state');
+  if (expected !== 'closed') {
+    const entry = JSON.parse(readFileSync(index, 'utf8'));
+    check(entry.schemaVersion === 1 && entry.takeId === id && entry.directory === dir, 'registration locates this take');
+  }
+  const body = readFileSync(join(dir, 'take.events.jsonl'), 'utf8');
+  const rows = body.trimEnd().split('\n').map(line => JSON.parse(line));
+  check(rows.every((e, i) => e.takeId === id && e.seq === i + 1 && e.schemaVersion === 1 &&
+    e.elapsedMs >= (rows[i - 1]?.elapsedMs ?? 0)), 'journal sequence, version and elapsed times');
+  check(rows[0].type === 'registered' && rows[1].type === 'started' &&
+    rows[0].payload.slots.every((s, i) => s.file === manifest.isos[i].file && !/[\\/:]/.test(s.file)),
+    'slot inventory precedes start and contains relative names');
+  check(!/persistent_?id|meetingId|zoom\.us|pwd=|passcode|token|sdkSecret/i.test(body), 'journal excludes meeting secrets and persistent IDs');
+  if (seconds >= 4) check(rows.some(e => e.type === 'checkpoint' && e.payload.streams.length === manifest.isos.length),
+    'journal has per-slot checkpoints');
+  check(rows.at(-1).type === expected || (expected === 'interrupted' && !rows.some(e => ['closed', 'incomplete'].includes(e.type))),
+    'journal preserves the terminal outcome or interruption');
+  check(manifest.outcome?.schemaVersion === 1 && manifest.outcome.verification === 'unverified',
+    'manifest does not infer verification from file closure');
+}
+
 const configPath = join(outDir, 'validate-edge.json');
 writeFileSync(configPath, JSON.stringify({ displayName: 'CoreVideo Edge (validator)', filePrefix: 'validate' }, null, 2));
 
@@ -329,6 +355,7 @@ async function main() {
     if (!check(child.kill(), 'interrupted the fake recording node')) return;
     if (!(await waitFor(() => child.exitCode !== null || child.signalCode !== null, 10000, 'node exited'))) return;
     const manifest = JSON.parse(readFileSync(join(rec.sessionDir, 'manifest.json'), 'utf8'));
+    checkJournal(rec.sessionDir, manifest, 'interrupted');
     check(manifest.complete === false, 'interrupted take remains marked incomplete');
     for (const stream of rec.streams) {
       const probe = ffprobe(stream.path);
@@ -389,8 +416,10 @@ async function main() {
   const isoFiles = files.filter((f) => /^ISO-\d\d-.+\.mp4$/.test(f));
   check(isoFiles.length === picks.length, `${isoFiles.length} ISO file(s): ${isoFiles.join(', ')}`);
   check(!files.includes('Program.mp4'), 'no Program.mp4 (Edge has no program)');
+  if (fake) check(dir.startsWith(join(outDir, 'validate-')), 'read the configured prefix from the validation profile');
   check(files.includes('manifest.json'), 'manifest.json present');
   const manifest = JSON.parse(readFileSync(join(dir, 'manifest.json'), 'utf8'));
+  checkJournal(dir, manifest, failManifest ? 'incomplete' : 'closed');
   if (failManifest) {
     check(manifest.complete === false && /manifest\.json/.test(rec.warning), 'original incomplete manifest and operator warning preserved');
   } else {

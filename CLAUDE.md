@@ -5,6 +5,11 @@ file in the same change as any substantive work.
 
 ## Scope
 
+- Require the exclusive take lock, pending registration and flushed initial
+  journal before opening ISO files. The recording manifest describes file
+  closure only. Keep incomplete registrations for recovery. Test with
+  synthetic profiles isolated under the validation run directory.
+
 - Stage `corevideo-edge-iso.exe` beside the node on Windows. One supervised
   writer owns each ISO. The in-process comparison is restricted to the stall
   lab. Do not infer an encoder failure from file size or silent audio.

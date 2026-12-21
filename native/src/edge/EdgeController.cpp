@@ -215,7 +215,7 @@ std::string EdgeController::cmdJoin(const Json& c) {
   const auto input = parseMeetingInput(c.getString("meeting"), c.getString("passcode"));
   if (!input.ok()) return input.error;
   const auto enginePath = options_.enginePath;
-  if (!std::filesystem::exists(enginePath)) {
+  if (!std::filesystem::exists(pathFromUtf8(enginePath))) {
     return "Zoom engine not found at " + enginePath +
            ". Build it with ZOOM_SDK_DIR set, or start Edge with --fake for the synthetic meeting.";
   }
@@ -369,7 +369,11 @@ std::string EdgeController::cmdRecordStart() {
   if (!engineOn_ || !rawMediaActive_.value_or(false) || movingRooms_)
     return "Wait for Zoom raw media to be active in this room before recording.";
   IsoSessionRequest request;
-  request.folder = recordFolder_;
+  try {
+    request.folder = pathFromUtf8(recordFolder_);
+  } catch (const std::exception&) {
+    return "Choose a valid recording path.";
+  }
   request.prefix = filePrefix_;
   request.meetingId = meetingId_;
   request.nodeName = displayName_;
@@ -399,6 +403,7 @@ std::string EdgeController::cmdRecordStart() {
   if (!take_.open(takeId, slots, steadyNow100ns()))
     return "Could not reserve the requested slots.";
   cancelOpen_ = false;
+  request.takeId = take_.key().id;
   armedSources_ = request.sources;
   transitionSince_ = steadyNow100ns();
   std::vector<IsoSourceHealth> pending;
@@ -439,8 +444,9 @@ void EdgeController::stopTake(const std::string& reason, StopCause cause) {
     lastTakeHealth_ = session_.health();
     for (auto& h : lastTakeHealth_) if (h.state != "failed") h.state = "finalizing";
     session_.setProgress(lastTakeHealth_);
-    operation_ = std::async(std::launch::async, [this, key = take_.key(), at = take_.stopAt()] {
-      session_.stop(at);
+    operation_ = std::async(std::launch::async, [this, key = take_.key(), at = take_.stopAt(),
+                                                reason = take_.stopReason()] {
+      session_.stop(at, reason);
       return Completion{key, Work::Drain, session_.diskWarning()};
     });
     for (const auto& source : armedSources_) sendIsoDemand(source.slot, 0);
@@ -460,19 +466,36 @@ bool EdgeController::routesStillReady() const {
 }
 
 void EdgeController::pollTake() {
-  if (take_.phase() == TakePhase::Incomplete && take_.busy() && session_.released()) {
+  if (take_.phase() == TakePhase::Incomplete && take_.busy() && !operation_.valid() && session_.released()) {
     take_.released(take_.key());
     publishState(true);
   }
   using namespace std::chrono_literals;
   if (take_.phase() == TakePhase::Opening && !routesStillReady())
     stopTake("Meeting or routing changed during open.", StopCause::RoutingChanged);
-  if (!operation_.valid() || operation_.wait_for(0ms) != std::future_status::ready) return;
+  if (!operation_.valid()) return;
+  if (operation_.wait_for(0ms) != std::future_status::ready) {
+    // An entire destination can disappear inside a synchronous OS call.
+    // Resolve the command budget separately from ownership of that call.
+    const bool opening = take_.phase() == TakePhase::Opening;
+    const auto budget = opening ? 300'000'000LL : 550'000'000LL;
+    if (take_.phase() != TakePhase::Incomplete && steadyNow100ns() - transitionSince_ >= budget) {
+      if (opening) stopTake({}, StopCause::OpenFailed);
+      take_.finish(take_.key(), false, false);
+      recordingWarning_ = "Storage or writer deadline exceeded. Outcome incomplete. Wait for release before recovery.";
+      publishState(true);
+      for (const auto& id : startIds_) reply(id, recordingWarning_);
+      for (const auto& id : stopIds_) reply(id, recordingWarning_);
+      startIds_.clear();
+      stopIds_.clear();
+    }
+    return;
+  }
   // The session belongs exclusively to the background operation until get().
   auto result = operation_.get();
   if (result.key != take_.key()) return;
   if (result.work == Work::Open) {
-    lastTakeDir_ = session_.sessionDir().string();
+    lastTakeDir_ = utf8Path(session_.sessionDir());
     if (result.error.empty() && take_.phase() == TakePhase::Opening && routesStillReady()) {
       for (const auto& s : armedSources_) take_.writer(result.key, s.slot, WriterEvent::Ready);
       if (take_.begin(result.key, steadyNow100ns())) {
@@ -506,7 +529,13 @@ void EdgeController::pollTake() {
     diskWarning_ = result.error;
   }
   if (!session_.released()) result.error = "Writer exit unconfirmed. New takes remain locked.";
-  take_.finish(result.key, drained && result.error.empty(), session_.released());
+  if (take_.phase() == TakePhase::Incomplete) {
+    if (session_.released()) take_.released(result.key);
+    recordingWarning_ = take_.busy() ? "Release unconfirmed. Keep the take folder for inspection."
+                                     : "Operation exceeded its deadline. Inspect the take in Recovery.";
+  } else {
+    take_.finish(result.key, drained && result.error.empty(), session_.released());
+  }
   if (take_.phase() == TakePhase::Incomplete && result.error.empty())
     result.error = "Recording stopped. Some ISO files did not finalize. Check Record.";
   if (!result.error.empty() && recordingWarning_.empty()) recordingWarning_ = result.error;
@@ -955,7 +984,7 @@ Json EdgeController::buildState() const {
   // Participants: the roster as the SDK reports it, joined with this node's
   // subscriptions and the resolution actually being received.
   const auto previewMeasures = preview_.measures();
-  if (!preview_.dir().empty()) state.emplace("previewDir", preview_.dir().string());
+  if (!preview_.dir().empty()) state.emplace("previewDir", utf8Path(preview_.dir()));
   Json::Array participants;
   for (const auto& p : roster_) {
     Json::Object row{

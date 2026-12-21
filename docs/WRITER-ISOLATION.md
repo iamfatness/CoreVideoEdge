@@ -49,7 +49,7 @@ Use anonymous, versioned fixed-size shared memory with a single explicitly inher
 
 In an initial isolated 65 s downstream delay, S1 and S3 closed 74 ms after stop and decoded to 3.54 s. S2 was marked failed at 30 s. Its partial file decoded to 3.07 s. With a video stall the affected file decoded to 1.02 s while the other two reached 3.52 s. Partial duration is evidence for a recovery attempt only.
 
-The repeated isolated 65 s tests refused a partial start at 30.57 s on blocked open and returned failed stops in 28.54–30.05 s on video, audio, finalize and sink stalls. Healthy siblings decoded in each case. Terminal stop latency includes the time spent waiting before escalation. This exercise did not verify independent release on real storage failure.
+The repeated isolated 65 s tests refused a partial start at 30.57 s on blocked open and returned failed stops in 28.54â€“30.05 s on video, audio, finalize and sink stalls. Healthy siblings decoded in each case. Terminal stop latency includes the time spent waiting before escalation. This exercise did not verify independent release on real storage failure.
 
 The prototype deliberately keeps the old synchronous controller for comparison. The state request behind stop still waited 29.78 s in the downstream test. Before promotion require asynchronous command and volume handling, independent shutdown supervision, a take generation on events, open cancellation and a journal that preserves incomplete artifacts. Require confirmation of release before reusing resources. Measure actual worker and GPU load on the deployment host and repeat with relay and Comms. Do not distribute either lab executable.
 

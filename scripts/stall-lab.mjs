@@ -6,7 +6,7 @@ import { setTimeout as delay } from 'node:timers/promises';
 import { Control, runTool } from './lib/validator-control.mjs';
 
 const [point, seconds = '10'] = process.argv.slice(2);
-if (!['open', 'video', 'audio', 'finalize', 'disk', 'pipe', 'sink', 'hardware', 'baseline'].includes(point)
+if (!['open', 'video', 'audio', 'finalize', 'disk', 'journal', 'pipe', 'sink', 'hardware', 'baseline'].includes(point)
     || !['10', '65'].includes(seconds)) throw Error('Expected stall stage and 10 or 65 seconds');
 const isolated = process.argv.includes('--isolated');
 const cancel = process.argv.includes('--cancel-open');
@@ -97,7 +97,7 @@ try {
     await send('subscribe', { participantId: p.id, on: true });
   await send('set-record-folder', { path: dir });
   await until(() => state.participants.filter(p => p.received?.receiving).length === count, 'media');
-  const refused = cancel || (isolated && point === 'open' && seconds === '65');
+  const refused = cancel || (isolated && ['open','disk'].includes(point) && seconds === '65');
   const begin = send('record-start', {}, refused);
   await Promise.all([begin, control.sleep(500).then(async () => {
     await send('state');
@@ -144,6 +144,14 @@ try {
     }
     await until(() => !state.recording.active && state.recording.streams.length === count, 'terminal state');
   }
+  if (isolated && seconds === '65' && ['disk','journal'].includes(point)) {
+    const result = trace.commands.find(c => c.cmd === (point === 'disk' ? 'record-start' : 'record-stop'));
+    if (result.ok || result.duration > 60000 || !state.recording.busy || state.recording.phase !== 'incomplete')
+      throw Error('Unbounded storage outcome or premature release');
+    if ((await control.send('record-start')).ok) throw Error('Start accepted while storage still owned');
+    await until(() => !state.recording.busy, 'late release', 45000);
+    if (state.recording.phase !== 'incomplete') throw Error('Late completion overrode the timeout');
+  }
   if (!eof) {
     await send('quit');
     child.stdin.end();
@@ -188,11 +196,13 @@ try {
   }
   if (point === 'hardware' && trace.files.find(f => f.slot === 2)?.encoder !== 'software')
     throw Error('Missing software fallback');
-  if (!refused && !eof && !timedOut && isolated && !stop.ok)
+  if (!refused && !eof && !timedOut && isolated && point !== 'journal' && !stop.ok)
     throw Error('Unexpected stop failure');
   if (isolated && trace.files.some(f => (!timedOut || f.slot !== 2) &&
       (!f.decodes || f.videoDropped || f.videoLost || f.audioLostPackets)))
     throw Error('Unexpected decoding failure or media loss in healthy files');
+  if (point === 'journal' && (stop.ok || state.recording.phase !== 'incomplete'))
+    throw Error('A delayed journal must report an evidence gap');
   trace.complete = true;
 } finally {
   clearTimeout(watchdog);

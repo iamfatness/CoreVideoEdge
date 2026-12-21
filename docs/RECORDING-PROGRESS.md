@@ -7,10 +7,10 @@
 | Change | Evidence and next gate |
 |---|---|
 | 01 · CI and security | Hosted and local evidence below. Verify coverage and recheck all alerts after integration. |
-| 02 · Writer stalls | [Stall results and isolation prototype](WRITER-ISOLATION.md). The blocked controller still fails R1. |
-| 03 · Coordinator | Controller and desktop integrated. See local results below. Recheck duplicate-start sharing and emergency exit. |
+| 02 · Writer stalls | [Stall results and isolation prototype](WRITER-ISOLATION.md). Original in-process controller failed R1. See 03 and 04. |
+| 03 · Coordinator | Controller and desktop integrated. See local results below. Recheck emergency exit. |
 | 04 · Containment | Windows writer jobs, release checks and progress implemented. See the matrix below. Whole-volume and relay stalls remain open. |
-| 05 · Journal | Pending exclusive ownership, flush, interruption and offline volume tests. |
+| 05 · Journal | Writer and interruption checks below. Discovery, offline and repeat restart checks pending. |
 | 06 · Recovery | Pending source preservation, decode, discovery and repeat recovery checks. |
 | 07 · Identity and Comms | Pending rebind tests and live recipient and room checks. |
 | 08 · Capacity | Pending measured encoder path, duration and reserve checks. |
@@ -72,17 +72,26 @@ All 29 findings on `main` at `2193395` were open at review. Each row maps the or
 | #28 | 27831, 26 | 27831 |
 | #29 | 18835, 87 | 18835 |
 
-## 03 � Responsive control and shutdown
+## 03 · Responsive control and shutdown
 
 - Windows Release with the real SDK passed 129 native and 197 managed tests. Six pure lifecycle tests cover cancellation, duplicate stops, engine and parent loss, source and manifest failures, stale completions and deferred resource release. A separate Comms test clears held and latched sends while ordinary release still preserves latches.
 - The asynchronous session passed all five synthetic checks before the stdout change. Eight 1080p30 sources with three silent had 25.8 ms worst skew, 1.7 ms first-clap spread and 21 ms end spread. Recheck the integrated node after worker changes.
 - A temporary managed driver using the actual client DLL recorded one synthetic ISO with the prior SDK-free client and new node, new client and prior node, and new client and new node. The last case closed during capture. All three returned finalized status and decoded both tracks. The prior binaries were built from the working tree for `f831933`. This exercises protocol compatibility only. Live operator and accessibility checks remain open.
 - The lab cancelled opening and joined duplicate stops. A real Finalize with a delayed downstream write returned a failed stop around 30 s while state continued to answer within 1 s. An unread 10 s stdout pipe left file durations near the intended 3.5 s. A 10 s volume probe did not delay a state reply. These lab checks use the helper prototype. Production deadline qualification remains open.
 
-## 04 � Isolated writers
+## 04 · Isolated writers
 
 The standard Windows build uses a private job and fixed-size, versioned unnamed mapping per slot. Each helper inherits only its mapping and an allowlist of environment settings. Opening runs concurrently under a shared start barrier. Recovery and handoff must treat file size as an observation only. Packaging requires the helper and rejects lab binaries.
 
 The first production-path synthetic comparison passed 720p30 smoke, eight 1080p30 sources with three silent (30.1 ms worst skew, 2.2 ms first-clap spread, zero end spread), a 16 s interruption (three decodable 15.42 s files), room move and failed-manifest cases. This predates the growth probe and duplicate-request refinements. Current local build passes 129 native and 198 managed tests.
 
 Run `node scripts/stall-lab.mjs video 65 --isolated --continue --sources=8` to keep capturing through a timeout. Repeat at two sources. In both runs S2 warned and failed, all remaining slots advanced and healthy files decoded without reported loss. The hardware refusal case at both counts fell back to software on S2. Keep relay stalls, real volume failures and integration retests open.
+
+The hosted [Windows job](https://github.com/iamfatness/CoreVideoEdge/actions/runs/50846700743) and [three CodeQL languages](https://github.com/iamfatness/CoreVideoEdge/actions/runs/50846688262) passed on 86e4252. At two and eight slots the isolated lab passed blocked audio, open, finalize, downstream write, ten-second disk and unread stdout checks. Both source counts refused a stale ID and answered duplicate starts and stops without starting during cancellation.
+
+## 05 · Take registration and durable events
+
+- Local SDK build passed 133 native and 198 managed tests. New tests cover exclusive ownership, flush order, registration collisions, retained incomplete entries, oversized events and manifest failure.
+- Synthetic three-source interruption after 16 s preserved a registration and a readable journal. All three ISOs decoded for 15.36 s on both tracks. A failed manifest replacement retained the original incomplete file and pending entry. Four 60 fps inputs at 720p30 closed with 8.4 ms worst clap skew.
+- A Unicode profile path exposed narrow conversions in configuration and preview startup. The initial run recorded but missed its prefix and previews. A repeat with wide Windows paths passed the configured prefix, preview, journal and decode checks.
+- A 65 s injected volume probe stall returned an incomplete start at 30.003 s. A separate 65 s journal stall returned incomplete at 55.002 s after stop, with both healthy files closed within 0.1 s of stop. Both retained the busy lock until the delayed operation returned. At eight slots a 10 s journal delay reported an evidence gap with eight decodable files and no reported loss. Real volume failure, full-show and power interruption drills remain open.

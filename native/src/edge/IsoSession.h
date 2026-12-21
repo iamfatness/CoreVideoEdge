@@ -16,6 +16,7 @@
 // no %TEMP% path anywhere in Edge.
 
 #include "edge/IsoSourceRecorder.h"
+#include "edge/TakeJournal.h"
 #include <future>
 #ifdef EDGE_ISO_PROCESS
 #include "IsoProcess.h"
@@ -38,6 +39,7 @@ struct IsoSourceRequest {
 };
 
 struct IsoSessionRequest {
+  std::string takeId;
   std::filesystem::path folder;
   std::string prefix = "edge";
   std::string meetingId;
@@ -80,7 +82,7 @@ class IsoSession {
   void setProgress(std::vector<IsoSourceHealth> snapshot);
   [[nodiscard]] std::vector<IsoSourceHealth> progress() const;
   // Finalizes every file (in parallel) and rewrites manifest.json.
-  void stop(std::int64_t stopAt = 0);
+  void stop(std::int64_t stopAt = 0, std::string reason = "shutdown");
 
   [[nodiscard]] bool active() const { return active_; }
   [[nodiscard]] const std::filesystem::path& sessionDir() const { return sessionDir_; }
@@ -89,7 +91,10 @@ class IsoSession {
   [[nodiscard]] std::vector<IsoSourceHealth> health() const;
   void pollStorage(bool probe);
   [[nodiscard]] std::string diskWarning() const {
-    return manifestError_.empty() ? volumeWarning_ : manifestError_;
+    if (!manifestError_.empty()) return manifestError_;
+    if (journal_.failed()) return "Recovery journal failed. Keep the take folder for inspection.";
+    if (journal_.delayed()) return "Recovery journal delayed. Check the recording drive.";
+    return volumeWarning_;
   }
   void rebind(int slot, std::uint32_t participantId);
 
@@ -99,6 +104,12 @@ class IsoSession {
   mutable std::mutex progressMutex_;
   std::vector<IsoSourceHealth> progress_;
 
+  TakeJournal journal_;
+  std::int64_t checkpointAt_ = 0;
+  std::int64_t elapsedAtStop_ = 0;
+  std::string stopReason_;
+  std::vector<std::string> gaps_;
+  void checkpoint(std::int64_t now);
   IsoSessionRequest request_;
   std::filesystem::path sessionDir_;
   std::int64_t epoch100ns_ = 0;

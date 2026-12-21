@@ -1,4 +1,5 @@
 #include "edge/EdgeConfig.h"
+#include "edge/Utf8Path.h"
 
 #include "edge/SubscriptionPolicy.h"
 #include "rpc/Json.h"
@@ -65,7 +66,7 @@ EdgeConfig parseEdgeConfig(const std::string& text, std::vector<std::string>& er
 }
 
 EdgeConfig loadEdgeConfig(const std::string& path, std::vector<std::string>& errors) {
-  std::ifstream in(path, std::ios::binary);
+  std::ifstream in(pathFromUtf8(path), std::ios::binary);
   if (!in) {
     errors.push_back("cannot read config file " + path);
     EdgeConfig config;

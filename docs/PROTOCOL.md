@@ -329,3 +329,11 @@ Edge speaks CoreVideo Pro's engine protocol (`native/zoom-engine`,
 `subscribe` (resolution 2 = 1080p, 1 = 720p, 0 = 360p, from the slot's
 `resolution`), `subscribe_audio` with
 `isolate_audio:true`, and during a take `iso_video` with the take's ring epoch.
+
+### Take evidence
+
+The Windows node exclusively owns the take through a hidden `.take.lock` file. Presence alone does not show ownership. A per-user pending entry in Local App Data under `CoreVideoEdge/pending` records the take ID and absolute directory. The node registers the take and flushes the first event before opening ISOs. A failed or delayed journal retains the pending entry even when the files close.
+
+The append-only `take.events.jsonl` contains schemaVersion 1, takeId, consecutive seq starting at 1, elapsedMs, type, optional slot and payload. Registration records relative names and intended slots. A started event supplies UTC. Checkpoints contain observations only. Binding and gap events mark changes. Stopping precedes closed or incomplete. An interrupted stream can have no terminal event.
+
+The manifest adds takeId and a versioned outcome with failedSlots, openGaps and verification. The final outcome includes elapsedMs and stopReason. File closure cannot certify playability. A timed-out command returns failure and phase incomplete. While busy is true keep routes locked and wait for ownership to end, even after receiving that reply.

@@ -1,3 +1,4 @@
+#include "edge/Utf8Path.h"
 #include "IsoProcess.h"
 #include "core/BoundedAsyncLog.h"
 #ifdef EDGE_STALL_LAB
@@ -250,7 +251,7 @@ bool IsoProcess::start(const IsoSourceConfig& config, std::string& error, const 
   c.slot = h.cached.slot = config.slot;
   c.participant = h.cached.participantId = config.participantId;
   h.cached.displayName = config.displayName;
-  h.cached.path = config.path.string();
+  h.cached.path = utf8Path(config.path);
   h.cached.state = "opening";
   c.ringEpoch = config.isoRingEpoch;
   c.writer = config.writer;

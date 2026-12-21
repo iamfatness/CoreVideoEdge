@@ -1,3 +1,4 @@
+#include "edge/Utf8Path.h"
 #include "edge/IsoMp4Writer.h"
 #ifdef EDGE_STALL_LAB
 #include "DelayedStream.h"
@@ -126,11 +127,11 @@ bool IsoMp4Writer::open(const std::filesystem::path& path, const IsoWriterSettin
   HRESULT result = MFCreateFile(MF_ACCESSMODE_WRITE, MF_OPENMODE_DELETE_IF_EXIST, MF_FILEFLAGS_NONE,
                                 path_.wstring().c_str(), &byteStream_);
   if (FAILED(result)) {
-    error = "could not create " + path_.string() + " (" + hr(result) + ")";
+    error = "could not create " + utf8Path(path_) + " (" + hr(result) + ")";
     return false;
   }
 #ifdef EDGE_STALL_LAB
-  if (lab::selected("sink") && path_.filename().string().starts_with("ISO-02-"))
+  if (lab::selected("sink") && utf8Path(path_.filename()).starts_with("ISO-02-"))
     byteStream_ = Microsoft::WRL::Make<lab::DelayedStream>(byteStream_.Get());
 #endif
   result = MFCreateFMPEG4MediaSink(byteStream_.Get(), videoOut.Get(), audioOut.Get(), &mediaSink_);
@@ -484,7 +485,7 @@ bool IsoMp4Writer::finalize(std::int64_t minimumEnd100ns, std::string& error) {
     } while (std::chrono::steady_clock::now() < deadline);
   }
 #ifdef EDGE_STALL_LAB
-  const HRESULT result = lab::selected("sink") && path_.filename().string().starts_with("ISO-02-")
+  const HRESULT result = lab::selected("sink") && utf8Path(path_.filename()).starts_with("ISO-02-")
       ? lab::measureFinalize(sinkWriter_.Get()) : sinkWriter_->Finalize();
 #else
   const HRESULT result = sinkWriter_->Finalize();
@@ -500,7 +501,7 @@ bool IsoMp4Writer::finalize(std::int64_t minimumEnd100ns, std::string& error) {
   }
   core::nativeLogf("[iso] finalized %s frames=%lld preroll=%lld held=%lld dropped=%lld backlogPeak=%lld "
                    "audioSamples=%lld end=%.3fs ok=%d %s\n",
-                   path_.filename().string().c_str(), static_cast<long long>(videoFrames_),
+                   utf8Path(path_.filename()).c_str(), static_cast<long long>(videoFrames_),
                    static_cast<long long>(prerollFrames_), static_cast<long long>(heldRepeats_),
                    static_cast<long long>(videoDropped_), static_cast<long long>(backlogPeak_),
                    static_cast<long long>(audioSamples_),
