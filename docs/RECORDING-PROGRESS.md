@@ -159,6 +159,12 @@ The separate 30-cycle run with two planned 1080p30 sources decoded both tracks a
 
 The revised relay build passed 148 native and 207 managed tests. Two sources over encrypted loopback SRT ran for 30 seconds with receiver loss and return. All 15 slates passed, worst skew 28.0 ms and spread 0.5 ms. The NDI sink now retains at most two 1920×1088 I420 pictures per sender for the asynchronous SDK call. On a 60-second run with eight 1080p30 hardware ISOs, three silent and eight local NDI receivers, all senders reported zero skips during capture. All 30 slates passed, worst skew 30.2 ms, spread 5.6 ms and file-end spread 21 ms. Storage missed zero deadlines. Twelve resource samples reported peak process private bytes of 313,802,752. This short synthetic pass needs a repeat with receiver faults, prolonged network failure and actual Pro receivers. Node destruction still waits for any outstanding vendor teardown.
 
+### Hosted slate failure
+
+[Windows at e3d3963](https://github.com/iamfatness/CoreVideoEdge/actions/runs/50865106311) failed the single-source 720p30 smoke. Of 301 output frames, 280 were real input pictures. The encoder reported 0 drops, peak backlog 4 and no lost audio packets. Four slate pairs were measured, with one missing and one extra event. The log lacks the individual timestamps needed to identify which event was lost. [CodeQL](https://github.com/iamfatness/CoreVideoEdge/actions/runs/50865099442) passed all languages.
+
+A deterministic test reproduces one possible cause. Two arrivals can map to the same constant-rate slot and the second replaces a one-picture flash. Generate a pulse spanning one output period plus one more input picture in constant-rate tests. Preserve single-picture source-rate testing, unchanged skew and missing-event limits and all frame loss checks. Count every rising edge, even a second pulse within 500 ms. Retain per-stream cadence and synthetic event times in the report for diagnosis. Nine harness tests passed. Retest on hosted Windows.
+
 ## 10 · Handoff
 
 - Hosted Windows and CodeQL passed at f18c086. A local SDK build passed 147 native and 206 managed tests. Copy fixtures verify a known SHA-256 value, an identical existing file, corrupt data, a hard link, cancellation and a different existing report.

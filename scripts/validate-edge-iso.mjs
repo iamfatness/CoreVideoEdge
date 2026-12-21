@@ -20,7 +20,7 @@
 import { monitor } from './lib/recording-resources.mjs';
 import { createHash } from 'node:crypto';
 import { startReceivers } from './lib/relay-rehearsal.mjs';
-import { audioSlates, videoSlates, compareSlates } from './lib/slate-analysis.mjs';
+import { audioSlates, videoSlates, compareSlates, flashPictures } from './lib/slate-analysis.mjs';
 import { checkRecovery } from './lib/check-recovery.mjs';
 import { spawn } from 'node:child_process';
 import { setTimeout as delay } from 'node:timers/promises';
@@ -115,12 +115,12 @@ mkdirSync(baseDir, { recursive: true });
 const outDir = mkdtempSync(join(baseDir, 'run-'));
 console.log('Validation run:', outDir);
 const tools = {};
-let resources, storage, sampler, encoders, cycles;
+let resources, storage, sampler, encoders, cycles, slateEvidence;
 function saveReport() {
   writeFileSync(join(outDir, 'results.json'), JSON.stringify({
     schemaVersion: 1, startedUtc, endedUtc: new Date().toISOString(), engine,
     profile: { wantSources, seconds, fps, silent, roomMove, crashNode, failManifest, feeds, concurrent, cycle, formatHeight, formatFps },
-    rehearsal, software, bitrate, minutes, storage, encoders, resources, cycles,
+    rehearsal, software, bitrate, minutes, storage, encoders, resources, cycles, slateEvidence,
     tools, checks, passed: failures.length === 0,
   }, null, 2) + '\n');
 }
@@ -224,7 +224,7 @@ if (fake) {
   env.COREVIDEO_FAKE_ENGINE_PARTICIPANTS = '9';
   env.COREVIDEO_FAKE_NO_CHURN = '1';
   env.COREVIDEO_FAKE_CLAP_MS = '2000';
-  env.COREVIDEO_FAKE_FLASH_FRAMES = String(formatFps ? Math.ceil(fps / formatFps) : 1);
+  env.COREVIDEO_FAKE_FLASH_FRAMES = String(flashPictures(fps, formatFps));
   env.COREVIDEO_FAKE_ENGINE_FPS = String(fps);
   env.COREVIDEO_FAKE_SILENT_PARTICIPANTS = String(silent);
   if (roomMove) {
@@ -522,7 +522,9 @@ async function main() {
   if (rehearsal) resources = sampler.report(takeStarted, takeStarted + seconds * 1000, picks.length);
   if (receivers) await receivers.finish();
   const health = rec.streams;
-  encoders = health.map(({slot, encoder, worstMs}) => ({slot, encoder, worstMs}));
+  encoders = health.map(({slot, encoder, worstMs, cadenceRepeats, cadenceSkipped, videoFrames,
+      videoLost, videoDropped, audioLostPackets, encoderBacklogPeak}) => ({slot, encoder, worstMs,
+        cadenceRepeats, cadenceSkipped, videoFrames, videoLost, videoDropped, audioLostPackets, encoderBacklogPeak}));
   if (rehearsal || software) check(encoders.every(e => e.encoder === (software ? 'software' : 'hardware')),
     'all encoders match requested path, measured ' + encoders.map(e => e.encoder).join(', '));
   for (const s of health) {
@@ -661,6 +663,17 @@ async function main() {
       }
     }
     const metrics = compareSlates(tracks, takeSeconds, gaps);
+    // No guest names, paths or raw samples in hosted artifacts. Retain all
+    // timing pairs for short fixtures and representative events on long runs.
+    const sample = values => values.length <= 40 ? values
+      : [values[0], values[Math.floor(values.length / 2)], values.at(-1)];
+    if (fake) slateEvidence = {
+      ...metrics, flashPictures:flashPictures(fps, formatFps),
+      tracks:tracks.map(({video, audio, silent, missing, extra, skews}, i) => ({
+        index:i + 1, silent, missing, extra, videoCount:video.length, audioCount:audio.length,
+        videoSeconds:sample(video), audioSeconds:sample(audio), pairedSkewMs:sample(skews),
+      })),
+    };
     for (const {f, silent, video, audio, skews} of tracks) {
       if (silent) {
         check(video.length >= 2 && audio.length === 0, f + ': silent guest, no audio claps');

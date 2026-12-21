@@ -1,5 +1,5 @@
 import { growth } from '../lib/recording-resources.mjs';
-import { compareSlates } from '../lib/slate-analysis.mjs';
+import { compareSlates, flashDetector, flashPictures } from '../lib/slate-analysis.mjs';
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { spawn } from 'node:child_process';
@@ -60,6 +60,21 @@ test('split secrets are detected even when log history rotates', () => {
   tail.append('x'.repeat(200));
   assert.equal(tail.text.length, 80);
   assert.equal(tail.leaked, true);
+});
+
+test('a converted flash survives a grid collision, without merging separate pulses', () => {
+  assert.equal(flashPictures(30,0), 1);
+  assert.equal(flashPictures(30,30), 2);
+  assert.equal(flashPictures(60,30), 3);
+  const detector = flashDetector();
+  const grid = new Map();
+  for (const [index, time] of [1, 1.015, 1.05].entries())
+    grid.set(Math.round(time * 30), index < flashPictures(30,30) ? 235 : 100);
+  for (const [frame, luma] of grid) detector.observe(frame / 30, luma);
+  detector.observe(1.10, 235);
+  detector.observe(1.13, 235);
+  assert.deepEqual(detector.times, [1,1.10]);
+  assert.ok(compareSlates([{video:detector.times, audio:[1]}], 1.2).extra > 0);
 });
 
 test('slate comparison counts missing, extra and late events throughout the take', () => {

@@ -1,6 +1,22 @@
 import { spawn } from 'node:child_process';
 import { createInterface } from 'node:readline';
 
+// A constant-rate slot keeps the latest input picture. Span a complete
+// output period plus a guard picture so two arrivals rounded into the
+// same slot cannot erase a one-picture flash. Still measure the leading edge.
+export function flashPictures(inputRate, outputRate) {
+  return outputRate ? Math.ceil(inputRate / outputRate) + 1 : 1;
+}
+
+export function flashDetector() {
+  let bright = false;
+  const times = [];
+  return {times, observe(pts, luma) {
+    if (!bright && luma >= 230) times.push(pts);
+    bright = luma >= 230;
+  }};
+}
+
 // Consume decoded samples and frame statistics as they arrive. Retain only
 // slate times and counts. No raw media is included in the evidence report.
 async function decode(file, args, timeout, consume) {
@@ -72,7 +88,7 @@ export async function audioSlates(file, id, timeout) {
 }
 
 export async function videoSlates(file, id, timeout) {
-  const times = [];
+  const flashes = flashDetector();
   const expectedU = 90 + (id * 53) % 110;
   const expectedV = 90 + (id * 97) % 110;
   let pts, y, u, matched = 0, wrong = 0, firstWrong;
@@ -85,13 +101,13 @@ export async function videoSlates(file, id, timeout) {
         if (!line.startsWith('lavfi.signalstats.VAVG=')) continue;
         const v = Number(line.split('=')[1]);
         if (![pts, y, u, v].every(Number.isFinite)) throw new Error('Incomplete frame metadata');
-        if (y >= 230 && (!times.length || pts - times.at(-1) > 0.5)) times.push(pts);
+        flashes.observe(pts, y);
         if (y < 24 && !matched) continue; // black before first video
         if (Math.abs(u - expectedU) <= 4 && Math.abs(v - expectedV) <= 4) ++matched;
         else { ++wrong; firstWrong ??= pts; }
       }
     });
-  return { times, matched, wrong, firstWrong };
+  return { times: flashes.times, matched, wrong, firstWrong };
 }
 
 // The fake clock pauses while moving. Restart event numbering after a
