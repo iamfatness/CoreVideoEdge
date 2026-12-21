@@ -1,4 +1,7 @@
 #include "edge/IsoMp4Writer.h"
+#ifdef EDGE_STALL_LAB
+#include "DelayedStream.h"
+#endif
 
 #include "core/BoundedAsyncLog.h"
 
@@ -126,6 +129,10 @@ bool IsoMp4Writer::open(const std::filesystem::path& path, const IsoWriterSettin
     error = "could not create " + path_.string() + " (" + hr(result) + ")";
     return false;
   }
+#ifdef EDGE_STALL_LAB
+  if (lab::selected("sink") && path_.filename().string().starts_with("ISO-02-"))
+    byteStream_ = Microsoft::WRL::Make<lab::DelayedStream>(byteStream_.Get());
+#endif
   result = MFCreateFMPEG4MediaSink(byteStream_.Get(), videoOut.Get(), audioOut.Get(), &mediaSink_);
   if (FAILED(result)) {
     error = "could not create the MP4 sink (" + hr(result) + ")";
@@ -476,7 +483,12 @@ bool IsoMp4Writer::finalize(std::int64_t minimumEnd100ns, std::string& error) {
       std::this_thread::sleep_for(std::chrono::milliseconds(5));
     } while (std::chrono::steady_clock::now() < deadline);
   }
+#ifdef EDGE_STALL_LAB
+  const HRESULT result = lab::selected("sink") && path_.filename().string().starts_with("ISO-02-")
+      ? lab::measureFinalize(sinkWriter_.Get()) : sinkWriter_->Finalize();
+#else
   const HRESULT result = sinkWriter_->Finalize();
+#endif
   if (FAILED(result) && ok) {
     ok = false;
     firstError = "Finalize failed (" + hr(result) + ")";

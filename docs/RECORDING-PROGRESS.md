@@ -6,8 +6,8 @@
 
 | Change | Evidence and next gate |
 |---|---|
-| 01 · CI and security | Local comparison below. Require hosted evidence, coverage and default-branch reconciliation on integration. |
-| 02 · Writer stalls | Measure 10 s and >60 s stalls and choose isolation before changing lifetime management. |
+| 01 · CI and security | Hosted and local evidence below. Verify coverage and recheck all alerts after integration. |
+| 02 · Writer stalls | [Stall results and isolation prototype](WRITER-ISOLATION.md). The blocked controller still fails R1. |
 | 03 · Coordinator | Pending transition, compatibility, shutdown and backpressure tests. |
 | 04 · Containment | Pending worker isolation, progress, deadline and full-cap evidence. |
 | 05 · Journal | Pending exclusive ownership, flush, interruption and offline volume tests. |
@@ -36,7 +36,7 @@ A parallel local smoke exposed interference from an older node sweeping a differ
 
 On [PR #8 at 1052ef9](https://github.com/iamfatness/CoreVideoEdge/actions/runs/50838618854), GitHub reported zero results for C/C++, C# and JavaScript/TypeScript. C++ analysis 2454589891 used no-build extraction. The downloaded report omitted a per-file inventory, so coverage of the header remains unconfirmed. The original 29 alerts remain open on main.
 
-The [first Windows run](https://github.com/iamfatness/CoreVideoEdge/actions/runs/50838626605) passed the native suite but Server 2022 denied deletion of a mapped preview in one managed test. The publisher now invalidates and renames a retired mapping before removal. Both suites exercise reuse while the old reader is still mapped. Repeat hosted validation including audit and smoke.
+The [first Windows run](https://github.com/iamfatness/CoreVideoEdge/actions/runs/50838626605) passed the native suite but Server 2022 denied deletion of a mapped preview in one managed test. The publisher now invalidates and renames a retired mapping before removal. Both suites exercise reuse while the old reader is still mapped. The [second Windows run at f831933](https://github.com/iamfatness/CoreVideoEdge/actions/runs/50840497398) passed 122 native, 195 managed and six harness tests, NuGet audit and 720p30 smoke (7.2 ms worst skew). [CodeQL](https://github.com/iamfatness/CoreVideoEdge/actions/runs/50840488344) again returned zero results in all three languages. Verify again after integration.
 
 All 29 findings on `main` at `2193395` were open at review. Each row maps the original line and column in `native/zoom-engine/third_party/miniaudio/miniaudio.h` to the edited lines in `2a43779`. Rows 20 and 21 cover separate expressions. This is source reconciliation only. Verify C++ extraction and each alert state after integration. Never dismiss an alert to satisfy this list.
 

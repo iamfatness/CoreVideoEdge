@@ -16,6 +16,9 @@
 // no %TEMP% path anywhere in Edge.
 
 #include "edge/IsoSourceRecorder.h"
+#ifdef EDGE_ISOLATE_LAB
+#include "IsoProcess.h"
+#endif
 
 #include <cstdint>
 #include <filesystem>
@@ -89,7 +92,12 @@ class IsoSession {
   std::string startedUtc_;
   std::string stoppedUtc_;
   std::string manifestError_;
-  std::vector<std::unique_ptr<IsoSourceRecorder>> recorders_;
+#ifdef EDGE_ISOLATE_LAB
+  using Recorder = IsoProcess;
+#else
+  using Recorder = IsoSourceRecorder;
+#endif
+  std::vector<std::unique_ptr<Recorder>> recorders_;
   std::vector<std::vector<std::uint32_t>> participantHistory_;
   bool active_ = false;
 };

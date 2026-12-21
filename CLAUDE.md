@@ -5,6 +5,10 @@ file in the same change as any substantive work.
 
 ## Scope
 
+- See `docs/WRITER-ISOLATION.md` for the fake-only writer experiment.
+  Use `scripts/build-stall-lab.ps1` in its separate build directories.
+  Keep the fault harness and all lab executables out of the release.
+
 - Track test evidence and unresolved release gates in
   `docs/RECORDING-PROGRESS.md`. Run `node --test scripts/tests/validator-control.test.mjs`
   when changing validation. Never publish run directories or real-meeting logs.

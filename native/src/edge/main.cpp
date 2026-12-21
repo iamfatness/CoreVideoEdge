@@ -53,6 +53,9 @@ int main(int argc, char** argv) {
     if (arg == "--config" && i + 1 < argc) {
       options.configPath = argv[++i];
     } else if (arg == "--engine" && i + 1 < argc) {
+#ifdef EDGE_STALL_LAB
+      return 2;
+#endif
       options.enginePath = argv[++i];
     } else if (arg == "--fake") {
       options.fakeEngine = true;
@@ -65,6 +68,9 @@ int main(int argc, char** argv) {
       return 2;
     }
   }
+#ifdef EDGE_STALL_LAB
+  if (!options.fakeEngine) return 2;
+#endif
   if (!options.configPath.empty()) {
     options.config = loadEdgeConfig(options.configPath, options.configErrors);
   } else {

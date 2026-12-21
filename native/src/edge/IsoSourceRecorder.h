@@ -29,9 +29,15 @@ struct IsoSourceConfig {
   std::string shmPrefix;         // ipc_shm_prefix(engine instance token)
   std::uint32_t isoRingEpoch = 0;  // value sent with the engine's iso_video command
   IsoWriterSettings writer;
+#ifdef EDGE_STALL_LAB
+  std::atomic<std::int64_t>* progress = nullptr;
+#endif
 };
 
 struct IsoSourceHealth {
+#ifdef EDGE_STALL_LAB
+  std::int64_t worstDrain100ns = 0, worstGap100ns = 0;
+#endif
   int index = 0;
   int slot = 0;
   std::string displayName;

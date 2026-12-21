@@ -1,4 +1,7 @@
 #include "edge/IsoSourceRecorder.h"
+#ifdef EDGE_STALL_LAB
+#include "Stall.h"
+#endif
 
 #include "core/BoundedAsyncLog.h"
 #include "edge/IsoAudioTimeline.h"
@@ -104,6 +107,9 @@ void IsoSourceRecorder::run() {
   ComMfScope scope;
   IsoMp4Writer writer;
   std::string error;
+#ifdef EDGE_STALL_LAB
+  lab::block("open", config_.slot);
+#endif
   bool opened = scope.com && scope.mf && writer.open(config_.path, config_.writer, error);
   if (!scope.com || !scope.mf) error = "Media Foundation is not available on this machine";
   if (!opened && config_.writer.hardwareEncode && scope.mf) {
@@ -202,6 +208,9 @@ void IsoSourceRecorder::run() {
                     config_.writer.width, config_.writer.height, nv12);
         const auto writeStart = steadyNow100ns();
         stats.conform100ns += writeStart - conformStart;
+#ifdef EDGE_STALL_LAB
+        if (pts >= 20'000'000) lab::block("video", config_.slot);
+#endif
         const bool wrote = writer.writeVideo(nv12.data(), pts, error);
         stats.write100ns += steadyNow100ns() - writeStart;
         if (!wrote) {
@@ -242,6 +251,9 @@ void IsoSourceRecorder::run() {
           failed = true;
           setWarning("ISO writer stopped writing audio: " + error);
         }
+#ifdef EDGE_STALL_LAB
+        if (now - epoch >= 20'000'000) lab::block("audio", config_.slot);
+#endif
         if (!failed && !writer.writeAudio(stereo.data(), frames, error)) {
           failed = true;
           setWarning("ISO writer stopped writing audio: " + error);
@@ -272,6 +284,14 @@ void IsoSourceRecorder::run() {
     }
     const auto end = steadyNow100ns();
     stats.worstDrain100ns = std::max(stats.worstDrain100ns, end - now);
+#ifdef EDGE_STALL_LAB
+    if (config_.progress) *config_.progress = end;
+    {
+      std::lock_guard lock(healthMutex_);
+      health_.worstDrain100ns = std::max(health_.worstDrain100ns, end - now);
+      health_.worstGap100ns = std::max(health_.worstGap100ns, stats.worstGap100ns);
+    }
+#endif
     lastDrainEnd = end;
     if (end - windowStart >= 50'000'000) {
       const auto ms = [](std::int64_t t) { return static_cast<double>(t) / 10'000.0; };
@@ -330,7 +350,14 @@ void IsoSourceRecorder::run() {
   }
   const auto stopPts = stopAt100ns_.load() - epoch;
   std::string finalizeError;
+#ifdef EDGE_STALL_LAB
+  lab::block("finalize", config_.slot);
+#endif
   const bool finalized = writer.finalize(stopPts > 0 ? stopPts : 0, finalizeError);
+#ifdef EDGE_STALL_LAB
+  core::nativeLogf("[lab] closed slot=%d ok=%d drain=%lld gap=%lld\n", config_.slot, finalized,
+                   health().worstDrain100ns, health().worstGap100ns);
+#endif
   shm_region_destroy(videoRing);
   shm_region_destroy(audioRing);
   std::lock_guard<std::mutex> lock(healthMutex_);

@@ -1,4 +1,7 @@
 #include "edge/IsoSession.h"
+#ifdef EDGE_STALL_LAB
+#include "Stall.h"
+#endif
 
 #include "core/BoundedAsyncLog.h"
 #include "edge/SteadyClock.h"
@@ -106,6 +109,9 @@ std::string IsoSession::start(const IsoSessionRequest& request) {
   if (ec || !std::filesystem::is_directory(folder)) {
     return "Cannot use record folder " + folder.string() + ": " + (ec ? ec.message() : "not a directory") + ".";
   }
+#ifdef EDGE_STALL_LAB
+  lab::block("disk", 2);
+#endif
   const auto space = std::filesystem::space(folder, ec);
   if (ec) return "Cannot read free space for " + folder.string() + ": " + ec.message() + ".";
   const auto disk = estimateDisk(space.available, request.sources.size(), request.writer);
@@ -155,7 +161,7 @@ std::string IsoSession::start(const IsoSessionRequest& request) {
 
     config.writer = request_.writer;
     config.writer.constantFps = source.constantFps;
-    auto recorder = std::make_unique<IsoSourceRecorder>();
+    auto recorder = std::make_unique<Recorder>();
     std::string error;
     if (!recorder->start(config, error)) {
       failure = error;
@@ -170,7 +176,9 @@ std::string IsoSession::start(const IsoSessionRequest& request) {
     const auto now = steadyNow100ns();
     for (auto& recorder : recorders_) recorder->stop(now);
     recorders_.clear();
+#ifndef EDGE_ISOLATE_LAB
     std::filesystem::remove_all(dir, ec);
+#endif
     sessionDir_.clear();
     return failure;
   }
