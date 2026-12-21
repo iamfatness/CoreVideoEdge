@@ -113,7 +113,10 @@ asked, checks the cap refuses one more than the cap (8 by default), subscribes N
 turns Engine Off and On (every feed stops, then returns with no re-routing),
 checks the Monitor preview files are live with a measured fps, records, stops,
 then checks every file with ffprobe and ffmpeg. Needs Node 18+ and ffmpeg/ffprobe
-on PATH.
+on PATH. Each run gets its own folder under `build/validate-out` or the
+parent passed to `--out`. Keep media, logs and live results private. CI
+retains only the fake-engine `results.json`. Run harness tests with
+`node --test scripts/tests/validator-control.test.mjs`.
 
 ```powershell
 node scripts\validate-edge-iso.mjs                          # 4 ISOs, 20 s, 30 fps

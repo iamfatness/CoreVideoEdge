@@ -1,0 +1,63 @@
+name: Windows recording checks
+
+on:
+  pull_request:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  windows:
+    runs-on: windows-2022
+    timeout-minutes: 30
+    defaults:
+      run:
+        shell: pwsh
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          persist-credentials: false
+      - uses: actions/setup-dotnet@26b0ec14cb23fa6904739307f278c14f94c95bf1 # v5
+        with:
+          dotnet-version: '10.0.x'
+      - uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6
+        with:
+          node-version: '24'
+          package-manager-cache: false
+      - name: Verify and install media probes for tests only
+        run: |
+          $zip = Join-Path $env:RUNNER_TEMP 'ffmpeg-8.1.1.zip'
+          $target = Join-Path $env:RUNNER_TEMP 'media-tools'
+          Invoke-WebRequest -Uri 'https://github.com/GyanD/codexffmpeg/releases/download/8.1.1/ffmpeg-8.1.1-essentials_build.zip' -OutFile $zip
+          if ((Get-FileHash -LiteralPath $zip -Algorithm SHA256).Hash -ne '6f58ce889f59c311410f7d2b18895b33c03456463486f3b1ebc93d97a0f54541') {
+            throw 'FFmpeg package checksum mismatch'
+          }
+          Expand-Archive -LiteralPath $zip -DestinationPath $target
+          $bin = Join-Path $target 'ffmpeg-8.1.1-essentials_build/bin'
+          foreach ($tool in 'ffmpeg.exe','ffprobe.exe') {
+            if (!(Test-Path -LiteralPath (Join-Path $bin $tool))) { throw "Missing $tool" }
+          }
+          Add-Content -LiteralPath $env:GITHUB_PATH -Value $bin
+      - name: Test validator failure handling
+        run: node --test scripts/tests/validator-control.test.mjs
+      - name: Build SDK-free Release and test native and desktop
+        run: |
+          ffmpeg -version
+          ffprobe -version
+          ./scripts/build.ps1 -NoZoomEngine
+      - name: Audit NuGet packages
+        run: |
+          dotnet restore app/CoreVideoEdge.sln -p:Platform=x64 -p:NuGetAuditMode=all '-warnaserror:NU1900,NU1901,NU1902,NU1903,NU1904'
+      - name: Smoke test a synthetic recording
+        run: node scripts/validate-edge-iso.mjs --sources 1 --seconds 10 --format 720/30 --out build/qa
+      - name: Retain synthetic results only
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
+        with:
+          name: windows-recording-results
+          path: build/qa/run-*/results.json
+          if-no-files-found: warn
+          retention-days: 14

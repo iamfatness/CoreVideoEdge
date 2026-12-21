@@ -17,8 +17,10 @@
 //   6. no ISO arrival was lost; frame count matches the source rate
 //   7. (fake) the synthetic clap lines up: A/V inside each ISO, and across ISOs
 
-import { spawn, spawnSync } from 'node:child_process';
-import { existsSync, mkdirSync, readFileSync, readdirSync, rmdirSync, statSync, writeFileSync } from 'node:fs';
+import { spawn } from 'node:child_process';
+import { setTimeout as delay } from 'node:timers/promises';
+import { Control, DiagnosticTail, runTool } from './lib/validator-control.mjs';
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmdirSync, statSync, writeFileSync } from 'node:fs';
 import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
@@ -36,7 +38,7 @@ const fake = engine === 'fake';
 const wantSources = Number(args.sources ?? (fake ? 4 : 0));
 const seconds = Number(args.seconds ?? 20);
 const fps = Number(args.fps ?? 30);
-const outDir = resolve(args.out ?? join(root, 'build', 'validate-out'));
+const baseDir = resolve(args.out ?? join(root, 'build', 'validate-out'));
 const meeting = args.meeting ?? (fake ? 'https://zoom.us/j/1234567890?pwd=fake' : '');
 const silent = Number(args.silent ?? 0);
 const roomMove = fake && args['room-move'] === 'true';  // fake: a breakout move mid-take and back
@@ -55,24 +57,51 @@ const names = args.names ? args.names.split(',').map((s) => s.trim()).filter(Boo
 
 let silentIds = new Set();
 let sawMovingRooms = false;
-let allStateText = '';
+let stateLeaked = false;
 const srtSecret = 'edge-validator-secret';
 const failures = [];
+const checks = [];
+const startedUtc = new Date().toISOString();
+const listenersInUse = new Set();
+const mediaTimeout = Math.max(60_000, Math.ceil(seconds * 2000));
 const check = (ok, what) => {
+  what = what.replaceAll(srtSecret, '[redacted]').replaceAll(outDir, '<run>');
   console.log(`${ok ? 'PASS' : 'FAIL'}  ${what}`);
+  checks.push({ ok: Boolean(ok), ...(fake ? { check: what } : {}) });
   if (!ok) failures.push(what);
   return ok;
 };
-const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+
 
 if (!fake && !meeting) {
   console.error('--engine zoom needs --meeting "<full join link>"');
   process.exit(2);
 }
-mkdirSync(outDir, { recursive: true });
+if (!['fake', 'zoom'].includes(engine) || !Number.isFinite(seconds) || seconds <= 0 || seconds > 86400 ||
+    !Number.isInteger(fps) || fps < 1 || fps > 120 || !['', 'ndi', 'srt'].includes(feeds))
+  throw new Error('Invalid engine, duration, fps or feed mode');
+mkdirSync(baseDir, { recursive: true });
+const outDir = mkdtempSync(join(baseDir, 'run-'));
+console.log('Validation run:', outDir);
+const tools = {};
+function saveReport() {
+  writeFileSync(join(outDir, 'results.json'), JSON.stringify({
+    schemaVersion: 1, startedUtc, endedUtc: new Date().toISOString(), engine,
+    profile: { wantSources, seconds, fps, silent, roomMove, crashNode, failManifest, feeds, formatHeight, formatFps },
+    tools, checks, passed: failures.length === 0,
+  }, null, 2) + '\n');
+}
 const exe = join(bin, 'corevideo-edge.exe');
-if (!existsSync(exe)) {
-  console.error(`missing ${exe}; build first (see README)`);
+try {
+  if (!existsSync(exe)) throw new Error('Missing node executable. Build first.');
+  for (const name of ['ffprobe', 'ffmpeg']) {
+    tools[name] = runTool(name, ['-version'], { encoding: 'utf8', timeout: 10000 }).stdout.split(/\r?\n/)[0];
+  }
+  tools.node = process.version;
+  tools.edge = runTool(exe, ['--version'], { encoding: 'utf8', timeout: 10000 }).stdout.trim();
+} catch (error) {
+  check(false, error.message);
+  saveReport();
   process.exit(2);
 }
 const configPath = join(outDir, 'validate-edge.json');
@@ -95,43 +124,21 @@ const child = spawn(exe, [fake ? '--fake' : '--engine', ...(fake ? [] : [join(bi
   env,
   stdio: ['pipe', 'pipe', 'pipe'],
 });
-const logLines = [];
+const diagnostics = new DiagnosticTail(srtSecret);
 child.stderr.setEncoding('utf8');
-child.stderr.on('data', (d) => logLines.push(d));
-
+child.stderr.on('data', chunk => diagnostics.append(chunk));
 let state = null;
-const pending = new Map();
-let nextId = 1;
-let buffer = '';
-child.stdout.setEncoding('utf8');
-child.stdout.on('data', (chunk) => {
-  buffer += chunk;
-  let nl;
-  while ((nl = buffer.indexOf('\n')) >= 0) {
-    const line = buffer.slice(0, nl).trim();
-    buffer = buffer.slice(nl + 1);
-    if (!line) continue;
-    let message;
-    try { message = JSON.parse(line); } catch { console.error('unparseable stdout line:', line); continue; }
-    if (message.type === 'state') { allStateText += line; state = message; if (message.movingRooms) sawMovingRooms = true; }
-    else if (message.type === 'result' && message.id && pending.has(message.id)) {
-      pending.get(message.id)(message);
-      pending.delete(message.id);
-    }
-  }
+const control = new Control(child, (message, line) => {
+  stateLeaked ||= line.includes(srtSecret);
+  state = message;
+  if (message.movingRooms) sawMovingRooms = true;
 });
-
-function send(cmd, fields = {}) {
-  const id = String(nextId++);
-  return new Promise((resolveResult) => {
-    pending.set(id, resolveResult);
-    child.stdin.write(JSON.stringify({ cmd, id, ...fields }) + '\n');
-  });
-}
+const send = (cmd, fields) => control.send(cmd, fields);
+const sleep = ms => control.sleep(ms);
 
 async function waitFor(predicate, timeoutMs, what) {
-  const deadline = Date.now() + timeoutMs;
-  while (Date.now() < deadline) {
+  const deadline = performance.now() + timeoutMs;
+  while (performance.now() < deadline) {
     if (state && predicate(state)) return true;
     await sleep(100);
   }
@@ -140,17 +147,17 @@ async function waitFor(predicate, timeoutMs, what) {
 }
 
 function ffprobe(file) {
-  const r = spawnSync('ffprobe', ['-v', 'error', '-show_streams', '-show_format', '-of', 'json', file], { encoding: 'utf8' });
-  if (r.status !== 0) return null;
+  const r = runTool('ffprobe', ['-v', 'error', '-show_streams', '-show_format', '-of', 'json', file], { encoding: 'utf8' });
+
   return JSON.parse(r.stdout);
 }
 
 // Times (s) of the fake's full-scale audio bursts in an ISO.
 function audioClaps(file) {
-  const r = spawnSync('ffmpeg', ['-v', 'error', '-i', file, '-map', '0:a:0', '-ac', '1', '-ar', '48000', '-f', 's16le', '-'], {
-    maxBuffer: 1 << 30,
+  const r = runTool('ffmpeg', ['-v', 'error', '-i', file, '-map', '0:a:0', '-ac', '1', '-ar', '48000', '-f', 's16le', '-'], {
+    maxBuffer: 1 << 30, timeout: mediaTimeout,
   });
-  if (r.status !== 0) return [];
+
   const samples = new Int16Array(r.stdout.buffer, r.stdout.byteOffset, Math.floor(r.stdout.length / 2));
   const times = [];
   let last = -1e9;
@@ -165,11 +172,11 @@ function audioClaps(file) {
 
 // Times (s) of the fake's full-white video frames in an ISO.
 function videoClaps(file) {
-  const r = spawnSync('ffmpeg', ['-v', 'error', '-i', file, '-an', '-vf',
+  const r = runTool('ffmpeg', ['-v', 'error', '-i', file, '-an', '-vf',
     'scale=192:108,signalstats,metadata=print:key=lavfi.signalstats.YLOW:file=-', '-f', 'null', '-'], {
-    encoding: 'utf8', maxBuffer: 1 << 28,
+    encoding: 'utf8', maxBuffer: 1 << 28, timeout: mediaTimeout,
   });
-  if (r.status !== 0) throw new Error(`video decode failed for ${file}: ${r.stderr}`);
+
   const times = [];
   let pts = null;
   for (const line of (r.stdout ?? '').split(/\r?\n/)) {
@@ -316,6 +323,7 @@ async function main() {
     // Interrupt only the synthetic node we spawned. Never touch other running instances.
     const rec = state.recording;
     if (!check(rec?.active && rec.streams.length === picks.length, 'all test streams active at interruption')) return;
+    control.expectExit();
     if (!check(child.kill(), 'interrupted the fake recording node')) return;
     if (!(await waitFor(() => child.exitCode !== null || child.signalCode !== null, 10000, 'node exited'))) return;
     const manifest = JSON.parse(readFileSync(join(rec.sessionDir, 'manifest.json'), 'utf8'));
@@ -325,7 +333,7 @@ async function main() {
       const durations = ['video', 'audio'].map(type => Number(probe?.streams.find(s => s.codec_type === type)?.duration));
       const recovered = Math.min(...durations);
       check(recovered >= takeSeconds - 3, `${stream.name}: recovered ${recovered.toFixed(2)} s of both tracks after ${takeSeconds.toFixed(2)} s`);
-      const decode = spawnSync('ffmpeg', ['-v', 'error', '-xerror', '-i', stream.path, '-map', '0:v:0', '-map', '0:a:0', '-f', 'null', '-']);
+      const decode = runTool('ffmpeg', ['-v', 'error', '-xerror', '-i', stream.path, '-map', '0:v:0', '-map', '0:a:0', '-f', 'null', '-'], { timeout: mediaTimeout });
       check(decode.status === 0, `${stream.name}: interrupted file decodes without errors`);
     }
     return;
@@ -457,7 +465,7 @@ async function checkFeeds(pickIds) {
     await waitFor((s) => s.feeds?.slots?.length === routed.length && s.feeds.slots.every((f) => f.state === 'sending'), 15000, 'every feed sending');
     for (const p of routed.slice(0, 2)) {
       const f = state.feeds.slots.find((x) => x.slot === p.slot);
-      const probe = spawnSync(join(bin, 'corevideo-edge-ndi-probe.exe'), ['--name', f.target, '--seconds', '6'], { encoding: 'utf8', timeout: 60000 });
+      const probe = runTool(join(bin, 'corevideo-edge-ndi-probe.exe'), ['--name', f.target, '--seconds', '6'], { encoding: 'utf8', timeout: 60000 });
       let m = {};
       try { m = JSON.parse(probe.stdout.trim().split(/\r?\n/).pop()); } catch { m = { ok: false, error: probe.stdout + probe.stderr }; }
       check(m.ok && (!fake || (m.width === 1920 && m.height === 1080 && m.fps >= fps * 0.85)) && m.audioRate === 48000 && m.audioChannels === 2 && m.audioSeconds > 4 && m.metadata,
@@ -470,13 +478,18 @@ async function checkFeeds(pickIds) {
     const listeners = routed.slice(0, 2).map((p) => {
       const port = 20000 + p.slot - 1;
       const file = join(outDir, `srt-slot-${p.slot}.ts`);
-      const proc = spawn('ffmpeg', ['-hide_banner', '-loglevel', 'error', '-y', '-i', `srt://127.0.0.1:${port}?mode=listener&latency=120000&passphrase=${srtSecret}&pbkeylen=16`, '-c', 'copy', '-t', '8', file]);
-      return { p, port, file, proc };
+      const proc = spawn('ffmpeg', ['-hide_banner', '-loglevel', 'error', '-y', '-i', `srt://127.0.0.1:${port}?mode=listener&latency=120000&passphrase=${srtSecret}&pbkeylen=16`, '-c', 'copy', '-t', '8', file], { windowsHide: true, stdio: 'ignore', timeout: 30000 });
+      listenersInUse.add(proc);
+      const done = new Promise(resolveListener => {
+        proc.once('error', () => resolveListener(false));
+        proc.once('close', code => { listenersInUse.delete(proc); resolveListener(code === 0); });
+      });
+      return { p, port, file, done };
     });
     await sleep(1000);
     const r = await send('set-feeds', { mode: 'srt', srtHost: '127.0.0.1', srtBasePort: 20000, srtLatencyMs: 120, srtPassphrase: srtSecret });
     if (!check(r.ok, `feeds: SRT on${r.ok ? '' : ': ' + r.error}`)) return;
-    await Promise.all(listeners.map((l) => new Promise((res) => { l.proc.on('exit', res); setTimeout(res, 30000); })));
+    await Promise.all(listeners.map(async l => check(await l.done, `SRT receiver on port ${l.port} finished`)));
     for (const l of listeners) {
       const probe = existsSync(l.file) ? ffprobe(l.file) : null;
       const v = probe?.streams.find((s) => s.codec_type === 'video');
@@ -485,7 +498,7 @@ async function checkFeeds(pickIds) {
       check(v?.codec_name === 'h264' && v.width === 1920 && v.height === 1080 && a?.codec_name === 'aac' && Number(a.sample_rate) === 48000 && d > 6,
         `SRT slot ${l.p.slot} -> 127.0.0.1:${l.port}: ${v?.codec_name} ${v?.width}x${v?.height} + ${a?.codec_name} ${a?.sample_rate} Hz, ${d.toFixed(1)} s`);
     }
-    check(state.feeds.srtEncrypted === true && !allStateText.includes(srtSecret) && !logLines.join('').includes(srtSecret),
+    check(state.feeds.srtEncrypted === true && !stateLeaked && !diagnostics.leaked,
       'SRT passphrase used (encrypted) but never in any state line or the node log');
     const f = state.feeds.slots.find((x) => x.slot === routed[2]?.slot);
     if (f) check(f.state === 'failed' && /not listening/.test(f.error ?? ''), `a slot with no listener says so: "${f.error}"`);
@@ -499,10 +512,19 @@ try {
 } catch (error) {
   check(false, `validator crashed: ${error.stack ?? error}`);
 } finally {
+  for (const proc of listenersInUse) proc.kill();
+  control.expectExit();
   child.stdin.end();
-  await sleep(500);
-  if (child.exitCode === null) child.kill();
-  writeFileSync(join(outDir, 'corevideo-edge.log'), logLines.join(''));
+  const deadline = performance.now() + (state?.recording?.active ? 65_000 : 10_000);
+  while (child.exitCode === null && child.signalCode === null && child.pid && performance.now() < deadline) await delay(100);
+  if (child.exitCode === null && child.signalCode === null && child.pid) {
+    check(false, 'Node shutdown deadline exceeded');
+    child.kill();
+  }
+  if (!crashNode && child.exitCode !== 0) check(false, 'Node returned a nonzero exit code');
+  if (stateLeaked || diagnostics.leaked) check(false, 'SRT secret appeared in diagnostics');
+  saveReport();
+  writeFileSync(join(outDir, 'corevideo-edge.log'), diagnostics.text);
   console.log(`\nlog: ${join(outDir, 'corevideo-edge.log')}`);
   console.log(failures.length ? `\n${failures.length} FAILURE(S)` : '\nALL CHECKS PASSED');
   process.exit(failures.length ? 1 : 0);

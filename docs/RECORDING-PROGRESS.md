@@ -1,0 +1,65 @@
+# Windows recording qualification log
+
+[Plan and exit criteria](superpowers/plans/2026-12-21-recording-reliability.md) · [Requirements](superpowers/specs/2026-12-21-recording-reliability-design.md) · [Original review](RECORDING-REVIEW.md)
+
+**Release held.** The owner selected the local CoreVideo self-signed certificate for a clearly labeled test beta. Verify the signer and disclose the trust limitation. No certificate distribution, live qualification, production approval or release is implied.
+
+| Change | Evidence and next gate |
+|---|---|
+| 01 · CI and security | Local comparison below. Require hosted evidence, coverage and default-branch reconciliation on integration. |
+| 02 · Writer stalls | Measure 10 s and >60 s stalls and choose isolation before changing lifetime management. |
+| 03 · Coordinator | Pending transition, compatibility, shutdown and backpressure tests. |
+| 04 · Containment | Pending worker isolation, progress, deadline and full-cap evidence. |
+| 05 · Journal | Pending exclusive ownership, flush, interruption and offline volume tests. |
+| 06 · Recovery | Pending source preservation, decode, discovery and repeat recovery checks. |
+| 07 · Identity and Comms | Pending rebind tests and live recipient and room checks. |
+| 08 · Capacity | Pending measured encoder path, duration and reserve checks. |
+| 09 · Combined load | Pending concurrent relay and recording, sync, resource sampling, cycling and soak. |
+| 10 · Handoff | Pending verified copies, independent recorder drill and editorial acceptance. |
+| 11 · Distribution | Pending redaction, signing, upgrade, rollback and clean-machine verification. |
+| 12 · Release | Pending full-show profile, authorized live Zoom with Pro receivers, sign-offs and artifact verification. |
+
+## 01 · Local baseline comparison on 21 December 2026
+
+Windows 11 x64 build 26300, i7-14700K, 32 GB RAM, RTX 4090 driver 32.0.16.2147. Release build at `2707531`, SDK 7.1.5.43953, .NET SDK 10.0.300, Node 24 and FFmpeg/FFprobe 8.1.1. The updated validator used synthetic media only. Keep per-run scratch evidence private.
+
+- 120 native and 195 managed tests passed. NuGet restore with all dependency audit warnings NU1900–NU1904 promoted to errors passed.
+- A second clean SDK-free build passed the same suites and the single-source CI smoke with 7.1 ms worst paired skew.
+- Six harness tests passed, including unexpected child exit and a hung command. With FFprobe absent the validator reported ENOENT and exited 2 before joining.
+- The five baseline commands in the plan passed. Failed manifest replacement returned an error. Three interrupted ISOs yielded 15.36 s each from a 16 s run. Worst paired clap skew was 28.1 ms with room moves, 3.3 ms at 720p30 converted from 60 fps and 35.5 ms at eight 1080p30 sources for 60 s with three silent. The eight files ended together and the first detected claps spanned 2.0 ms. These short runs do not qualify a show.
+
+### CodeQL inventory
+
+All 29 findings on `main` at `2193395` were open at review. Each row maps the original line and column in `native/zoom-engine/third_party/miniaudio/miniaudio.h` to the edited lines in `2a43779`. Rows 20 and 21 cover separate expressions. This is source reconciliation only. Verify C++ extraction and each alert state after integration. Never dismiss an alert to satisfy this list.
+
+| Alert | Original line, column | Edited line(s) |
+|---|---|---|
+| #1 | 80073, 23 | 80080–80083 |
+| #2 | 74293, 75 | 74302 |
+| #3 | 74296, 92 | 74305 |
+| #4 | 74304, 67 | 74313 |
+| #5 | 72868, 44 | 72877 |
+| #6 | 71993, 38 | 72002 |
+| #7 | 71997, 38 | 72006 |
+| #8 | 66937, 75 | 66946 |
+| #9 | 66944, 75 | 66953 |
+| #10 | 66855, 75 | 66864 |
+| #11 | 66862, 75 | 66871 |
+| #12 | 66736, 75 | 66745 |
+| #13 | 66743, 75 | 66752 |
+| #14 | 56789, 39 | 56798 |
+| #15 | 56780, 38 | 56789 |
+| #16 | 56771, 41 | 56780 |
+| #17 | 56754, 19 | 56763 |
+| #18 | 56742, 40 | 56751 |
+| #19 | 56725, 19 | 56734 |
+| #20 | 56668, 28 | 56677 |
+| #21 | 56668, 71 | 56677 |
+| #22 | 41948, 45 | 41952–41956 |
+| #23 | 31494, 70 | 31494 |
+| #24 | 31546, 71 | 31546 |
+| #25 | 31319, 32 | 31319 |
+| #26 | 31332, 32 | 31332 |
+| #27 | 27779, 57 | 27779 |
+| #28 | 27831, 26 | 27831 |
+| #29 | 18835, 87 | 18835 |

@@ -5,6 +5,10 @@ file in the same change as any substantive work.
 
 ## Scope
 
+- Track test evidence and unresolved release gates in
+  `docs/RECORDING-PROGRESS.md`. Run `node --test scripts/tests/validator-control.test.mjs`
+  when changing validation. Never publish run directories or real-meeting logs.
+
 - Recording reliability is proposed in
   `docs/superpowers/specs/2026-12-21-recording-reliability-design.md`.
   Follow `docs/superpowers/plans/2026-12-21-recording-reliability.md` for
