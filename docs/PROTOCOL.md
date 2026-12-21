@@ -337,3 +337,11 @@ The Windows node exclusively owns the take through a hidden `.take.lock` file. P
 The append-only `take.events.jsonl` contains schemaVersion 1, takeId, consecutive seq starting at 1, elapsedMs, type, optional slot and payload. Registration records relative names and intended slots. A started event supplies UTC. Checkpoints contain observations only. Binding and gap events mark changes. Stopping precedes closed or incomplete. An interrupted stream can have no terminal event.
 
 The manifest adds takeId and a versioned outcome with failedSlots, openGaps and verification. The final outcome includes elapsedMs and stopReason. File closure cannot certify playability. A timed-out command returns failure and phase incomplete. While busy is true keep routes locked and wait for ownership to end, even after receiving that reply.
+
+### Recovery discovery
+
+When capabilities.recoveryCatalog is 1, list-recovery returns a recovery object in the correlated result. An optional absolute local root selects a take folder or its immediate parent. Otherwise the node checks the configured recording folder. The per-user pending index is included in both cases. The node skips active owners, rejects redirecting paths and does not follow journal paths to find media. The desktop scans on startup and after take ownership ends. Starting a new take cancels discovery.
+
+The result contains takes, skippedLocked, rejected and truncated. Each item has directory, indexed and status. Status can be incomplete, unavailable, identity-conflict, legacy, orphan or closed. Items can include takeId, files, slots, manifest, temporaryManifest, events, lastEventMs and warning. A torn tail or malformed event ends replay at the valid prefix. lastEventMs describes a journal observation only. A closed take still needs media verification. Defer changes only the current selection.
+
+The reader limits a scan to 128 take entries, 2048 children per directory, 32 ISO files per take, 64 KiB per event and a 1 MiB final response. A partial list is flagged. Only one scan runs at once and a 45 s deadline returns an error without granting file access.

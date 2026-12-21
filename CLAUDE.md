@@ -5,6 +5,11 @@ file in the same change as any substantive work.
 
 ## Scope
 
+- Use the read-only recovery catalog for discovery. Never treat a lock
+  filename, a journal timestamp or a closed manifest as playback evidence.
+  Re-run the isolated synthetic interruption drills after changing ownership,
+  journaling, control shutdown or recovery. See scripts/recovery-lab.mjs.
+
 - Require the exclusive take lock, pending registration and flushed initial
   journal before opening ISO files. The recording manifest describes file
   closure only. Keep incomplete registrations for recovery. Test with

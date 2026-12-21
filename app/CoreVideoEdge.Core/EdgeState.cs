@@ -110,6 +110,7 @@ public sealed record EdgeComms(
 
 public sealed record EdgeState
 {
+    public bool RecoveryCatalog { get; init; }
     public long Seq { get; init; }
     public string Version { get; init; } = "";
     public string EngineKind { get; init; } = "";
@@ -297,6 +298,8 @@ public sealed record EdgeState
 
         return new EdgeState
         {
+            RecoveryCatalog = root.TryGetProperty("capabilities", out var caps) &&
+                caps.ValueKind == JsonValueKind.Object && L(caps, "recoveryCatalog") == 1,
             Seq = L(root, "seq"),
             Version = S(root, "version"),
             EngineKind = S(root, "engineKind"),

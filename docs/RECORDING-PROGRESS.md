@@ -10,7 +10,7 @@
 | 02 · Writer stalls | [Stall results and isolation prototype](WRITER-ISOLATION.md). Original in-process controller failed R1. See 03 and 04. |
 | 03 · Coordinator | Controller and desktop integrated. See local results below. Recheck emergency exit. |
 | 04 · Containment | Windows writer jobs, release checks and progress implemented. See the matrix below. Whole-volume and relay stalls remain open. |
-| 05 · Journal | Writer and interruption checks below. Discovery, offline and repeat restart checks pending. |
+| 05 · Journal | Local journal, reader, four crash windows and repeat scans passed. Physical disconnect drill pending. |
 | 06 · Recovery | Pending source preservation, decode, discovery and repeat recovery checks. |
 | 07 · Identity and Comms | Pending rebind tests and live recipient and room checks. |
 | 08 · Capacity | Pending measured encoder path, duration and reserve checks. |
@@ -95,3 +95,9 @@ The hosted [Windows job](https://github.com/iamfatness/CoreVideoEdge/actions/run
 - Synthetic three-source interruption after 16 s preserved a registration and a readable journal. All three ISOs decoded for 15.36 s on both tracks. A failed manifest replacement retained the original incomplete file and pending entry. Four 60 fps inputs at 720p30 closed with 8.4 ms worst clap skew.
 - A Unicode profile path exposed narrow conversions in configuration and preview startup. The initial run recorded but missed its prefix and previews. A repeat with wide Windows paths passed the configured prefix, preview, journal and decode checks.
 - A 65 s injected volume probe stall returned an incomplete start at 30.003 s. A separate 65 s journal stall returned incomplete at 55.002 s after stop, with both healthy files closed within 0.1 s of stop. Both retained the busy lock until the delayed operation returned. At eight slots a 10 s journal delay reported an evidence gap with eight decodable files and no reported loss. Real volume failure, full-show and power interruption drills remain open.
+
+### Discovery and interruption drills
+
+- Hosted [Windows](https://github.com/iamfatness/CoreVideoEdge/actions/runs/50849051454) and [CodeQL](https://github.com/iamfatness/CoreVideoEdge/actions/runs/50849043117) checks passed on the journal writer at 79cb414. The reader build passed 137 native and 199 managed tests locally. The new fixtures cover legacy and orphaned files, torn and corrupt events, version and sequence errors, input size limits, missing and returning directories, temporary manifests, live owners, stale registrations and disabled controls on an older node.
+- Build the isolated lab with scripts/build-stall-lab.ps1 -Isolated and run node scripts/recovery-lab.mjs. The fake-only lab interrupted separate children during blocked open, capture, a room transition and blocked finalization. Two fresh node processes per case each discovered one pending take. SHA-256 over each original file was unchanged.
+- The regular validator also passed three-source interruption and failed manifest replacement with two restarts apiece. The second node skipped an active owner. The 16 s interrupted files decoded for 15.36 s. No full application recovery or remux acceptance is claimed. Missing directory tests do not qualify a physical drive disconnect.

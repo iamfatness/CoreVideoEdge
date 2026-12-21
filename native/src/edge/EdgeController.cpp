@@ -1,4 +1,5 @@
 #include "edge/EdgeController.h"
+#include "edge/RecoveryCatalog.h"
 
 #include "core/BoundedAsyncLog.h"
 #include "edge/MeetingInput.h"
@@ -110,6 +111,10 @@ int EdgeController::run() {
     tick();
     publishState();
   }
+  if (cancelScan_) {
+    *cancelScan_ = true;
+    pollScan();
+  }
   if (take_.busy()) stopTake(shutdownCause_ == StopCause::ParentGone ? "Control lost. Recording stopped." : "", shutdownCause_);
   while (operation_.valid()) {
     operation_.wait_for(std::chrono::milliseconds(50));
@@ -174,6 +179,9 @@ void EdgeController::handleCommand(const std::string& line) {
     error = cmdSetFeeds(c);
   } else if (cmd == "set-record-format") {
     error = cmdRecordFormat(c);
+  } else if (cmd == "list-recovery") {
+    error = startScan(id, c.getString("root", recordFolder_));
+    if (error.empty()) return;
   } else if (cmd == "record-start") {
     if (take_.phase() == TakePhase::Opening) {
       if (startIds_.size() >= 64) error = "Start already pending. Wait for completion.";
@@ -402,6 +410,7 @@ std::string EdgeController::cmdRecordStart() {
     return "Could not format the recording ID.";
   if (!take_.open(takeId, slots, steadyNow100ns()))
     return "Could not reserve the requested slots.";
+  if (cancelScan_) *cancelScan_ = true;
   cancelOpen_ = false;
   request.takeId = take_.key().id;
   armedSources_ = request.sources;
@@ -848,7 +857,58 @@ void EdgeController::handleNotice(const EngineNotice& notice) {
   markDirty();
 }
 
+std::string EdgeController::startScan(const std::string& id, const std::string& root) {
+  if (take_.busy()) return "Wait for the current take to finish.";
+  if (scan_.valid()) return "A recovery scan is already in progress.";
+  // The task holds no controller references. A stalled volume cannot delay
+  // recording, shutdown or a command result. Only one scan can be outstanding.
+  using Task = std::packaged_task<Json()>;
+  auto cancel = std::make_shared<std::atomic<bool>>(false);
+  auto pending = std::make_unique<Task>([root, cancel] {
+    return scanRecovery(TakeJournal::defaultIndex(), pathFromUtf8(root), *cancel);
+  });
+  auto future = pending->get_future();
+  auto* work = pending.release();
+  if (!TrySubmitThreadpoolCallback([](PTP_CALLBACK_INSTANCE, void* context) {
+        std::unique_ptr<Task> owner(static_cast<Task*>(context));
+        (*owner)();
+      }, work, nullptr)) {
+    delete work;
+    return "Could not start a recovery scan.";
+  }
+  scanRequest_ = id;
+  scanSince_ = Clock::now();
+  scanAnswered_ = false;
+  cancelScan_ = std::move(cancel);
+  scan_ = std::move(future);
+  return {};
+}
+
+void EdgeController::pollScan() {
+  using namespace std::chrono_literals;
+  if (!scan_.valid()) return;
+  if (!scanAnswered_ && (*cancelScan_ || Clock::now() - scanSince_ >= 45s)) {
+    *cancelScan_ = true;
+    reply(scanRequest_, "Recovery scan interrupted. Retry when idle and the drive is available.");
+    scanAnswered_ = true;
+  }
+  if (scan_.wait_for(0ms) != std::future_status::ready) return;
+  cancelScan_.reset();
+  try {
+    auto catalog = scan_.get();
+    if (!scanAnswered_) {
+      auto line = Json(Json::Object{{"type","result"}, {"id", scanRequest_}, {"ok", true},
+                                    {"recovery", std::move(catalog)}}).stringify();
+      if (line.size() > 1024 * 1024) reply(scanRequest_, "Too many items. Select a single take folder.");
+      else output_(std::move(line), false);
+    }
+  } catch (const std::exception&) {
+    if (!scanAnswered_) reply(scanRequest_, "Recovery scan failed. Check the selected folder.");
+  }
+}
+
 void EdgeController::tick() {
+  pollScan();
   const auto now = Clock::now();
   if (phase_ == Phase::Authenticating && now - phaseSince_ > kAuthTimeout) {
     fail("Timed out waiting for Zoom Meeting SDK authentication.");
@@ -927,7 +987,7 @@ Json EdgeController::buildState() const {
       {"recordFolder", recordFolder_},
       {"filePrefix", filePrefix_},
   };
-  state.emplace("capabilities", Json::Object{{"recordingLifecycle", 1}});
+  state.emplace("capabilities", Json::Object{{"recordingLifecycle", 1}, {"recoveryCatalog", 1}});
   state.emplace("engineOn", engineOn_);
   {
     const auto srt = feeds_.srt();

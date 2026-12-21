@@ -82,6 +82,23 @@
             <TextBlock Classes="warn" Text="{Binding RecordingWarning}" TextWrapping="Wrap" MaxWidth="350" />
           </StackPanel>
         </StackPanel>
+        <Border Classes="panel">
+          <StackPanel Spacing="8">
+            <DockPanel>
+              <Button DockPanel.Dock="Right" Classes="link" Content="Refresh" Command="{Binding Recovery.Refresh}" />
+              <TextBlock Classes="section" VerticalAlignment="Center" Text="Recovery" />
+            </DockPanel>
+            <TextBlock Classes="secondary" Text="{Binding Recovery.Message}" TextWrapping="Wrap" />
+            <ComboBox ItemsSource="{Binding Recovery.Takes}" SelectedItem="{Binding Recovery.Selected, Mode=TwoWay}"
+                      HorizontalAlignment="Stretch" AutomationProperties.Name="Takes to inspect" />
+            <TextBlock Text="{Binding Recovery.Details}" TextWrapping="Wrap" FontSize="12" />
+            <WrapPanel>
+              <Button Classes="ghost" Content="Inspect folder…" Command="{Binding Recovery.Inspect}" Margin="0,0,6,4" />
+              <Button Classes="ghost" Content="Open original" Command="{Binding Recovery.Open}" Margin="0,0,6,4" />
+              <Button Classes="link" Content="Defer" Command="{Binding Recovery.Defer}" />
+            </WrapPanel>
+          </StackPanel>
+        </Border>
       </StackPanel>
 
       <!-- ================================================= per-ISO table -->

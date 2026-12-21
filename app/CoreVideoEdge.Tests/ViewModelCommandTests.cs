@@ -60,6 +60,32 @@ public sealed class ViewModelCommandTests
         Assert.Equal("REC", row.Tag);
     }
 
+    [Fact]
+    public async Task DiscoveryWaitsForReleaseAndNeverEquatesJournalWithVerifiedMedia()
+    {
+        var (vm, node, _) = Make("{}");
+        var recovery = vm.Record.Recovery;
+        Assert.False(recovery.Refresh.CanExecute(null));
+        node.Reply = _ => new(true, null, new RecoveryListing([
+            new RecoveryTake(@"D:\Take", "incomplete", "A", ["ISO-01-Test.mp4"], 15000, "torn-tail", false)
+        ], 1, 0, false));
+        vm.Apply(EdgeState.Parse("""{"capabilities":{"recoveryCatalog":1},"recording":{"busy":true,"phase":"incomplete"}}"""));
+        Assert.Empty(node.Sent);
+        var released = EdgeState.Parse("""{"capabilities":{"recoveryCatalog":1}}""");
+        vm.Apply(released);
+        vm.Apply(released);
+        Assert.Equal("""{"cmd":"list-recovery"}""", Assert.Single(node.Sent));
+        Assert.Contains("torn-tail", recovery.Details);
+        Assert.Contains("unverified", recovery.Details);
+        Assert.Contains("1 in use", recovery.Message);
+        recovery.Defer.Execute(null);
+        Assert.Null(recovery.Selected);
+        Assert.Single(node.Sent);
+        await recovery.Refresh.ExecuteAsync();
+        Assert.NotNull(recovery.Selected);
+        Assert.Equal(2, node.Sent.Count);
+    }
+
     // Serializes exactly like EdgeNodeClient.SendAsync (minus the id).
     private sealed class RecordingNode : INodeChannel
     {

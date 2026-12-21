@@ -73,7 +73,7 @@ public partial class MainWindow : Window
         SavingStatus.Text = state.RecordingBusy
             ? $"{closed} of {state.Streams.Count} files finalized. {state.RecordingWarning ?? "Waiting for the node."}"
             : "Waiting for the node to exit.";
-        var files = state.Streams.Select(s => $"S{s.Slot} · {s.State} · {s.Path}");
+        var files = state.Streams.Select(s => $"S{s.Slot} Â· {s.State} Â· {s.Path}");
         SavingFiles.Text = state.Streams.Count > 0 ? string.Join(Environment.NewLine, files)
             : $"Files not yet confirmed. Check {state.SessionDir ?? state.RecordFolder}";
     }

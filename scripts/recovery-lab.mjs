@@ -1,0 +1,107 @@
+// Interrupt only a fresh synthetic lab child. No paths, SDK or credentials accepted.
+import assert from 'node:assert/strict';
+import { spawn } from 'node:child_process';
+import { once } from 'node:events';
+import { createHash } from 'node:crypto';
+import { mkdirSync, mkdtempSync, createReadStream, readdirSync, writeFileSync } from 'node:fs';
+import { join, resolve } from 'node:path';
+import { Control } from './lib/validator-control.mjs';
+
+const lab = resolve('build/isolated-lab');
+const exe = join(lab, 'bin/corevideo-edge-stall-lab.exe');
+const runs = join(lab, 'runs');
+mkdirSync(runs, {recursive: true});
+
+async function hashes(dir) {
+  const values = {};
+  for (const file of readdirSync(dir).sort()) {
+    const hash = createHash('sha256');
+    for await (const bytes of createReadStream(join(dir, file))) hash.update(bytes);
+    values[file] = hash.digest('hex');
+  }
+  return values;
+}
+
+async function scenario(stage) {
+  const root = mkdtempSync(join(runs, 'interruption-'));
+  const config = join(root, 'lab.json');
+  writeFileSync(config, JSON.stringify({displayName: 'Lab', filePrefix: 'interrupted'}));
+  const env = { ...process.env, LOCALAPPDATA: join(root, 'profile'), COREVIDEO_FAKE_ENGINE_PARTICIPANTS: '9',
+    COREVIDEO_FAKE_NO_CHURN: '1', COREVIDEO_FAKE_ENGINE_FPS: '30', EDGE_LAB_STALL: stage,
+    COREVIDEO_FAKE_ROOM_MOVE_AT_MS: stage === 'room' ? '6500' : '0' };
+  delete env.EDGE_LAB_LONG;
+  async function run(work) {
+    const child = spawn(exe, ['--fake', '--config', config], {env, windowsHide:true, stdio:['pipe','pipe','pipe']});
+    const exit = once(child, 'close');
+    const timer = setTimeout(() => child.kill(), 30000);
+    let state, injected = false, tail = '';
+    child.stderr.setEncoding('utf8');
+    child.stderr.on('data', chunk => {
+      tail = (tail + chunk).slice(-8192);
+      if (tail.includes('[lab] begin ' + stage + ' isolated')) injected = true;
+    });
+    const client = new Control(child, s => {state = s;}, 12000);
+    async function until(test) {
+      const deadline = performance.now() + 12000;
+      while (!test(state, injected)) {
+        if (performance.now() > deadline) throw Error('Timed out before ' + stage);
+        await client.sleep(25);
+      }
+    }
+    try {
+      await until(s => s?.phase === 'idle');
+      await work(client, until, child);
+      await exit;
+    } finally {
+      clearTimeout(timer);
+      if (child.exitCode === null && !child.signalCode) child.kill();
+    }
+  }
+
+  let takeId;
+  await run(async (client, until, child) => {
+    const send = async (cmd, fields) => assert.ok((await client.send(cmd, fields)).ok, cmd);
+    await send('join', {meeting:'https://zoom.us/j/1234567890?pwd=fake'});
+    let picks;
+    await until(s => s.phase === 'in-meeting' && (picks = s.participants?.filter(p => !p.self && p.videoOn))?.length >= 2);
+    for (const p of picks.slice(0, 2)) await send('subscribe', {participantId:p.id, on:true});
+    await until(s => s.participants.filter(p => p.received?.receiving).length === 2);
+    await send('set-record-folder', {path:root});
+    if (stage === 'open') child.stdin.write('{"cmd":"record-start","id":"interrupt"}\n');
+    else {
+      await send('record-start');
+      await until(s => s.recording.active && s.recording.elapsedMs >= 3000);
+      if (stage === 'finalize') child.stdin.write('{"cmd":"record-stop","id":"interrupt"}\n');
+    }
+    await until((s, blocked) => {
+      takeId = s.recording.takeId;
+      if (stage === 'room') return s.movingRooms && s.recording.active;
+      if (stage === 'capture') return s.recording.active;
+      return blocked && s.recording.phase === (stage === 'open' ? 'opening' : 'stopping');
+    });
+    assert.ok(takeId);
+    client.expectExit();
+    assert.ok(child.kill());
+  });
+
+  const original = join(root, readdirSync(root).find(name => name.startsWith('interrupted-')));
+  const before = await hashes(original);
+  assert.ok(before['take.events.jsonl']);
+  for (let i = 0; i < 2; ++i) await run(async (client, _, child) => {
+    const result = await client.send('list-recovery', {root});
+    assert.ok(result.ok);
+    assert.equal(result.recovery.takes.length, 1);
+    const [row] = result.recovery.takes;
+    assert.equal(row.directory, original);
+    assert.equal(row.takeId, takeId);
+    assert.equal(row.status, 'incomplete');
+    assert.equal(row.slots.length, 2);
+    assert.ok(row.indexed);
+    assert.ok((await client.send('quit')).ok);
+    child.stdin.end();
+  });
+  assert.deepEqual(await hashes(original), before);
+  console.log('PASS', stage, 'two restarts, one pending take, original hashes unchanged');
+}
+
+for (const stage of ['open', 'capture', 'room', 'finalize']) await scenario(stage);

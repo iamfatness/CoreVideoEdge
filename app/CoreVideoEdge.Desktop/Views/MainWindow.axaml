@@ -203,7 +203,7 @@
                      Text="Force exit can leave these files unreadable. Check the originals before recovery. Only continue if waiting is no longer possible." />
           <WrapPanel Orientation="Horizontal" HorizontalAlignment="Right">
             <Button x:Name="DetailsButton" Classes="ghost" Content="View details" Margin="4" />
-            <Button x:Name="EmergencyButton" IsVisible="False" Classes="ghost" Content="Emergency exit…" Margin="4" />
+            <Button x:Name="EmergencyButton" IsVisible="False" Classes="ghost" Content="Emergency exitâ€¦" Margin="4" />
             <Button x:Name="WaitButton" Classes="ghost" Content="Wait" Margin="4" />
             <Button x:Name="ForceButton" IsVisible="False" Classes="rec" Content="Force exit" Margin="4" />
             <Button x:Name="DoneButton" IsVisible="False" Classes="ghost" Content="Close" Margin="4" />

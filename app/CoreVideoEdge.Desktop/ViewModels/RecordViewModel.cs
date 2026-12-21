@@ -105,6 +105,7 @@ public sealed class RecordViewModel : ObservableObject
     public RecordViewModel(MainViewModel main)
     {
         _main = main;
+        Recovery = new RecoveryViewModel(main);
         ChangeFolderCommand = new AsyncCommand(ChangeFolderAsync, main.ReportError, () => !Locked);
         OpenFolderCommand = new RelayCommand(() =>
         {
@@ -118,6 +119,7 @@ public sealed class RecordViewModel : ObservableObject
         SavePrefixCommand = new AsyncCommand(SavePrefixAsync, main.ReportError, () => !Locked);
     }
 
+    public RecoveryViewModel Recovery { get; }
     public AsyncCommand ChangeFolderCommand { get; }
     public ICommand OpenFolderCommand { get; }
     public AsyncCommand SetHeightCommand { get; }
@@ -235,7 +237,7 @@ public sealed class RecordViewModel : ObservableObject
         get
         {
             if (_main.IsLost && Locked) return "Recording status unknown";
-            if (Opening) return "Opening ISO files�";
+            if (Opening) return "Opening ISO files…";
             if (_starting && S?.RecordingPhase != "stopping") return $"Starting {Format.Plural(_startingCount, "ISO file", "ISO files")}…";
             if (_stopping || S?.RecordingPhase == "stopping")
             {
@@ -310,6 +312,7 @@ public sealed class RecordViewModel : ObservableObject
 
     public void Apply(EdgeState s)
     {
+        Recovery.Apply(s);
         if (_pendingFormat is { } pf && s.RecordFormat is { } rf && rf.Height == pf) _pendingFormat = null;
         if (!_prefixEditing) _prefix = s.FilePrefix;
         if (!s.Recording || s.TakeId != _confirmTakeId) _confirmStop = false;

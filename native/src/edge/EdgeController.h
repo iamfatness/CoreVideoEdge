@@ -76,6 +76,13 @@ class EdgeController {
   std::string cmdSetFps(const rpc::Json& c);
   std::string cmdRecordStart();
   void pollTake();
+  std::string startScan(const std::string& id, const std::string& root);
+  void pollScan();
+  std::shared_ptr<std::atomic<bool>> cancelScan_;
+  std::future<rpc::Json> scan_;
+  std::string scanRequest_;
+  std::chrono::steady_clock::time_point scanSince_{};
+  bool scanAnswered_ = false;
   bool routesStillReady() const;
   std::string cmdEngine(const rpc::Json& c);
   std::string cmdRecordFormat(const rpc::Json& c);

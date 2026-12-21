@@ -6,7 +6,15 @@ using System.Text.Json.Nodes;
 
 namespace CoreVideoEdge;
 
-public sealed record EdgeCommandResult(bool Ok, string? Error);
+public sealed record RecoveryTake(string Directory, string Status, string? TakeId, string[]? Files,
+    long? LastEventMs, string? Warning, bool TemporaryManifest)
+{
+    public override string ToString() => $"{Status} · {Path.GetFileName(Directory)}";
+}
+
+public sealed record RecoveryListing(RecoveryTake[] Takes, int SkippedLocked, int Rejected, bool Truncated);
+
+public sealed record EdgeCommandResult(bool Ok, string? Error, RecoveryListing? Recovery = null);
 
 // Runs corevideo-edge.exe as a child process and speaks its JSON-line control
 // API (docs/PROTOCOL.md). The node owns all real work; this class only
@@ -129,7 +137,16 @@ public sealed class EdgeNodeClient : IAsyncDisposable
                     {
                         var ok = root.TryGetProperty("ok", out var okElement) && okElement.ValueKind == JsonValueKind.True;
                         var error = root.TryGetProperty("error", out var e) ? e.GetString() : null;
-                        tcs.TrySetResult(new EdgeCommandResult(ok, error));
+                        try
+                        {
+                            var listing = root.TryGetProperty("recovery", out var catalog)
+                                ? catalog.Deserialize<RecoveryListing>(JsonSerializerOptions.Web) : null;
+                            tcs.TrySetResult(new EdgeCommandResult(ok, error, listing));
+                        }
+                        catch (JsonException)
+                        {
+                            tcs.TrySetResult(new(false, "Invalid recovery response."));
+                        }
                     }
                 }
                 catch (JsonException)

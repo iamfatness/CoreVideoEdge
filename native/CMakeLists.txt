@@ -42,6 +42,7 @@ add_library(edge_core STATIC
   src/edge/IsoSourceRecorder.cpp
   src/edge/IsoSession.cpp
   src/edge/TakeJournal.cpp
+  src/edge/RecoveryCatalog.cpp
   src/edge/EdgeConfig.cpp
   src/edge/CommsRelay.cpp
   src/edge/PreviewPublisher.cpp
@@ -171,6 +172,7 @@ add_executable(corevideo-edge-tests
   tests/IsoNamingTest.cpp
   tests/TakeLifecycleTest.cpp
   tests/TakeJournalTest.cpp
+  tests/RecoveryCatalogTest.cpp
   tests/EngineProtocolTest.cpp
   tests/IsoMp4WriterTest.cpp
   tests/EdgeConfigTest.cpp

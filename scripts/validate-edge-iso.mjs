@@ -104,6 +104,35 @@ try {
   saveReport();
   process.exit(2);
 }
+async function scanAfterRestart(expected, count = 2) {
+  if (!fake) return;
+  for (let pass = 1; pass <= count; ++pass) {
+    const probe = spawn(exe, ['--fake', '--config', configPath], {
+      env, windowsHide: true, stdio: ['pipe', 'pipe', 'ignore'],
+    });
+    const closed = new Promise(resolve => probe.once('close', resolve));
+    const client = new Control(probe, () => {}, 15000);
+    try {
+      const reply = await client.send('list-recovery', { root: outDir });
+      const items = reply.recovery?.takes;
+      if (expected === 'locked') {
+        check(reply.ok && items?.length === 0 && reply.recovery.skippedLocked === 1,
+          'a second node skips the active take');
+      } else {
+        check(reply.ok && items?.length === 1 && items[0].status === expected &&
+          items[0].takeId === state.recording.takeId && items[0].files.length === state.recording.streams.length &&
+          !items[0].warning && !reply.recovery.rejected, 'restart ' + pass + ' discovers the take once as ' + expected);
+      }
+      await client.send('quit');
+      probe.stdin.end();
+      const timer = setTimeout(() => probe.kill(), 5000);
+      try { check(await closed === 0, 'recovery scan process exited'); } finally { clearTimeout(timer); }
+    } finally {
+      if (probe.exitCode === null && probe.signalCode === null) probe.kill();
+    }
+  }
+}
+
 function checkJournal(dir, manifest, expected) {
   if (!fake) return;
   const id = manifest.takeId;
@@ -346,6 +375,7 @@ async function main() {
     check(state.participants?.filter((p) => pickIds.has(p.id)).every((p) => p.slot && p.received?.receiving),
       'after the move: every routed guest is back in their slot and received again');
   }
+  if (failManifest) await scanAfterRestart('locked', 1);
   const takeSeconds = (Date.now() - takeStarted) / 1000;
   if (crashNode) {
     // Interrupt only the synthetic node we spawned. Never touch other running instances.
@@ -356,6 +386,7 @@ async function main() {
     if (!(await waitFor(() => child.exitCode !== null || child.signalCode !== null, 10000, 'node exited'))) return;
     const manifest = JSON.parse(readFileSync(join(rec.sessionDir, 'manifest.json'), 'utf8'));
     checkJournal(rec.sessionDir, manifest, 'interrupted');
+    await scanAfterRestart('incomplete');
     check(manifest.complete === false, 'interrupted take remains marked incomplete');
     for (const stream of rec.streams) {
       const probe = ffprobe(stream.path);
@@ -420,6 +451,7 @@ async function main() {
   check(files.includes('manifest.json'), 'manifest.json present');
   const manifest = JSON.parse(readFileSync(join(dir, 'manifest.json'), 'utf8'));
   checkJournal(dir, manifest, failManifest ? 'incomplete' : 'closed');
+  if (failManifest) await scanAfterRestart('incomplete');
   if (failManifest) {
     check(manifest.complete === false && /manifest\.json/.test(rec.warning), 'original incomplete manifest and operator warning preserved');
   } else {

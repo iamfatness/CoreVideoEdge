@@ -54,15 +54,16 @@ class Parser {
   }
 
  private:
-  Json parseValue() {
+  Json parseValue(unsigned depth = 0) {
+    if (depth > 64) throw std::runtime_error("JSON nesting limit exceeded.");
     skipSpace();
     if (pos_ >= input_.size()) {
       throw std::runtime_error("Unexpected end of JSON.");
     }
     char ch = input_[pos_];
     if (ch == '"') return Json(parseString());
-    if (ch == '{') return Json(parseObject());
-    if (ch == '[') return Json(parseArray());
+    if (ch == '{') return Json(parseObject(depth));
+    if (ch == '[') return Json(parseArray(depth));
     if (ch == 't') return parseLiteral("true", Json(true));
     if (ch == 'f') return parseLiteral("false", Json(false));
     if (ch == 'n') return parseLiteral("null", Json(nullptr));
@@ -126,6 +127,7 @@ class Parser {
           default: throw std::runtime_error("Unsupported JSON escape sequence.");
         }
       } else {
+        if (static_cast<unsigned char>(ch) < 32) throw std::runtime_error("Invalid control character.");
         result.push_back(ch);
       }
     }
@@ -193,20 +195,20 @@ class Parser {
     return number;
   }
 
-  Json::Array parseArray() {
+  Json::Array parseArray(unsigned depth) {
     expect('[');
     Json::Array result;
     skipSpace();
     if (consume(']')) return result;
     while (true) {
-      result.push_back(parseValue());
+      result.push_back(parseValue(depth + 1));
       skipSpace();
       if (consume(']')) return result;
       expect(',');
     }
   }
 
-  Json::Object parseObject() {
+  Json::Object parseObject(unsigned depth) {
     expect('{');
     Json::Object result;
     skipSpace();
@@ -216,7 +218,8 @@ class Parser {
       std::string key = parseString();
       skipSpace();
       expect(':');
-      result.emplace(std::move(key), parseValue());
+      if (!result.emplace(std::move(key), parseValue(depth + 1)).second)
+        throw std::runtime_error("Duplicate JSON key.");
       skipSpace();
       if (consume('}')) return result;
       expect(',');
