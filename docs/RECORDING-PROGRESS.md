@@ -248,6 +248,8 @@ The [48a952f hosted run](https://github.com/iamfatness/CoreVideoEdge/actions/run
 
 During a gap the one-second heartbeat could submit 30 or 60 grid frames consecutively. Advance fixed-rate video at 100 ms intervals, sample backlog during repeats and defer heartbeat work at the writer limit. Retain the one-second variable-rate heartbeat. Check both fixed rates with software encoding and rerun the room transition with the existing limits.
 
+A second check covers a four-second camera gap followed by one late frame and no audio. A returning camera and final grid fill previously bypassed the cap inside a batch. Stop now supplies missing audio first and waits up to two seconds for queue space before reporting incomplete video. Live arrivals can be dropped and counted at capacity. A successful stop must still contain every scheduled sample. The hard writer bound and the stricter qualification threshold are separate.
+
 ## 10 · Handoff
 
 - Hosted Windows and CodeQL passed at f18c086. A local SDK build passed 147 native and 206 managed tests. Copy fixtures verify a known SHA-256 value, an identical existing file, corrupt data, a hard link, cancellation and a different existing report.

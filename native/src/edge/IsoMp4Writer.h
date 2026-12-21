@@ -82,7 +82,7 @@ class IsoMp4Writer {
   // NV12 at exactly settings.width x settings.height. `pts100ns` is time since
   // the shared epoch; must increase (a non-increasing value is nudged +1 tick).
   // A frame is DROPPED (returns true, counted in videoDropped) when the encoder
-  // already holds more than maxVideoBacklog samples.
+  // already holds maxVideoBacklog samples.
   bool writeVideo(const std::uint8_t* nv12, std::int64_t pts100ns, std::string& error);
 
   // Camera stalled: re-queue the held frame at `pts100ns` so the video track
@@ -91,6 +91,7 @@ class IsoMp4Writer {
   bool repeatHeldVideo(std::int64_t pts100ns, std::string& error);
 
   // Samples written to the Sink Writer that it has not yet passed to the file.
+  // A negative value indicates that the sink could not report capacity.
   [[nodiscard]] std::int64_t videoBacklog() const;
 
   // Interleaved stereo float [-1, 1], appended at the next sample position.
@@ -119,6 +120,7 @@ class IsoMp4Writer {
   [[nodiscard]] std::int64_t bytesOnDisk() const;
 
  private:
+  bool videoQueueFull();
   bool writeVideoSample(IMFSample* sample, std::string& error);
   bool queueVideoBuffer(IMFMediaBuffer* buffer, std::int64_t pts100ns, bool preroll, std::string& error);
   bool flushPendingVideo(std::int64_t end100ns, std::string& error);

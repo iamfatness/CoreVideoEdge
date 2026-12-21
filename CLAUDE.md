@@ -7,7 +7,9 @@ file in the same change as any substantive work.
 
 - Exercise both fixed rates during camera gaps. Keep CFR heartbeats short
   to avoid queueing a second of repeats at once. Include encoder backlog
-  during repeats when checking the unchanged rehearsal limits.
+  during repeats when checking the unchanged rehearsal limits. All video
+  paths must respect the writer cap, including late frames and finalization.
+  A missing encoder queue measurement cannot authorize a new submission.
 
 - Keep node stdin on the dedicated writer. A stalled pipe must leave the
   desktop responsive and a closing client must discard queued starts. Run

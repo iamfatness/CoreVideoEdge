@@ -62,6 +62,7 @@ bool IsoMp4Writer::open(const std::filesystem::path& path, const IsoWriterSettin
   reset();
   path_ = path;
   settings_ = settings;
+  settings_.maxVideoBacklog = std::max(1, settings.maxVideoBacklog);
   settings_.width = std::max(2, settings.width & ~1);
   settings_.height = std::max(2, settings.height & ~1);
   settings_.nominalFps = std::max(1, settings.nominalFps);
@@ -229,6 +230,12 @@ void IsoMp4Writer::detectEncoderPath() {
   }
 }
 
+bool IsoMp4Writer::videoQueueFull() {
+  const auto backlog = videoBacklog();
+  backlogPeak_ = std::max(backlogPeak_, backlog);
+  return backlog < 0 || backlog >= settings_.maxVideoBacklog;
+}
+
 bool IsoMp4Writer::writeVideoSample(IMFSample* sample, std::string& error) {
   const HRESULT result = sinkWriter_->WriteSample(videoStream_, sample);
   if (FAILED(result)) {
@@ -262,10 +269,9 @@ std::int64_t IsoMp4Writer::gridPts(std::int64_t index) const {
 
 bool IsoMp4Writer::fillGridTo(std::int64_t index, std::string& error, bool stall) {
   while (pendingBuffer_ && pendingIndex_ + 1 < index) {
-    const auto backlog = videoBacklog();
-    backlogPeak_ = std::max(backlogPeak_, backlog);
-    // A heartbeat may defer remaining repeats to the next poll.
-    if (stall && backlog >= settings_.maxVideoBacklog) return true;
+    // Leave the held sample in place. Live callers can defer work to
+    // the next poll, and finalize can retry within its drain budget.
+    if (videoQueueFull()) return true;
     const Microsoft::WRL::ComPtr<IMFMediaBuffer> held = pendingBuffer_;
     const auto next = pendingIndex_ + 1;
     if (!flushPendingVideo(gridPts(next), error)) return false;
@@ -284,7 +290,7 @@ std::int64_t IsoMp4Writer::videoBacklog() const {
   if (!sinkWriter_) return 0;
   MF_SINK_WRITER_STATISTICS stats{};
   stats.cb = sizeof(stats);
-  if (FAILED(sinkWriter_->GetStatistics(videoStream_, &stats))) return 0;
+  if (FAILED(sinkWriter_->GetStatistics(videoStream_, &stats))) return -1;
   return stats.qwNumSamplesReceived > stats.qwNumSamplesProcessed
              ? static_cast<std::int64_t>(stats.qwNumSamplesReceived - stats.qwNumSamplesProcessed)
              : 0;
@@ -292,9 +298,7 @@ std::int64_t IsoMp4Writer::videoBacklog() const {
 
 bool IsoMp4Writer::repeatHeldVideo(std::int64_t pts100ns, std::string& error) {
   if (!writing_ || !pendingBuffer_ || pts100ns <= pendingPts100ns_) return true;
-  const auto backlog = videoBacklog();
-  backlogPeak_ = std::max(backlogPeak_, backlog);
-  if (backlog >= settings_.maxVideoBacklog) return true;  // the held frame just runs longer
+  if (videoQueueFull()) return true;  // the held frame just runs longer
   // A stall heartbeat covers elapsed time, not a new frame starting at the
   // heartbeat. Use the same exclusive end as finalize() to avoid an extra slot.
   if (constantRate()) return fillGridTo(gridIndex(pts100ns), error, true);
@@ -344,9 +348,7 @@ bool IsoMp4Writer::writeVideo(const std::uint8_t* nv12, std::int64_t pts100ns, s
   }
   // Hard bound on memory: never queue past the backlog cap. A dropped frame
   // is counted and the held frame simply runs longer (VFR).
-  const auto backlog = videoBacklog();
-  backlogPeak_ = std::max(backlogPeak_, backlog);
-  if (backlog > settings_.maxVideoBacklog) {
+  if (videoQueueFull()) {
     ++videoDropped_;
     return true;
   }
@@ -370,7 +372,14 @@ bool IsoMp4Writer::writeVideo(const std::uint8_t* nv12, std::int64_t pts100ns, s
       pendingIsRepeat_ = false;
       return true;
     }
-    if (!fillGridTo(index, error)) return false;
+    if (pendingBuffer_ && pendingIndex_ + 1 < index) {
+      if (!fillGridTo(index, error)) return false;
+      // Do not stretch a CFR slot to skip a deferred part of the grid.
+      if (pendingIndex_ + 1 < index || videoQueueFull()) {
+        ++videoDropped_;
+        return true;
+      }
+    }
   }
   return queueVideoBuffer(buffer.Get(), pts100ns, false, error);
 }
@@ -465,18 +474,38 @@ bool IsoMp4Writer::finalize(std::int64_t minimumEnd100ns, std::string& error) {
   // One common end for both tracks: the later of the two, and at least the
   // take's stop time. Video: the held last frame extends to it. Audio: silence.
   auto end = std::max({minimumEnd100ns, videoEnd100ns(), audioEnd100ns()});
+  std::int64_t boundary = 0;
   if (constantRate()) {
     // The last sample also needs one whole slot. Round up to the first
     // exclusive grid boundary covering both tracks and the requested stop.
-    auto boundary = gridIndex(end);
+    boundary = gridIndex(end);
     if (gridPts(boundary) < end) ++boundary;
     end = gridPts(boundary);
-    if (!fillGridTo(boundary, firstError)) ok = false;
   }
-  if (ok && !flushPendingVideo(end, firstError)) ok = false;
+  // Supply missing audio before waiting for video. The muxer can hold
+  // the entire video queue while waiting for the other track.
   const std::int64_t rate = settings_.audioSampleRate;
   const std::int64_t endFrame = (end * rate + 9'999'999) / 10'000'000;
   if (ok && endFrame > audioSamples_ && !writeSilence(endFrame - audioSamples_, firstError)) ok = false;
+
+  const auto fillDeadline = std::chrono::steady_clock::now() + std::chrono::seconds(2);
+  while (ok && pendingBuffer_) {
+    if (constantRate() && !fillGridTo(boundary, firstError)) {
+      ok = false;
+      break;
+    }
+    if ((!constantRate() || pendingIndex_ + 1 >= boundary) && !videoQueueFull()) {
+      ok = flushPendingVideo(end, firstError);
+      backlogPeak_ = std::max(backlogPeak_, videoBacklog());
+      break;
+    }
+    if (std::chrono::steady_clock::now() >= fillDeadline) {
+      firstError = "could not confirm encoder capacity for the last video samples";
+      ok = false;
+      break;
+    }
+    std::this_thread::sleep_for(std::chrono::milliseconds(5));
+  }
 
   // Pro: signal EOS and give the encoder a bounded chance to drain before the
   // fragmented sink writes its index. Never an unbounded wait.

@@ -161,7 +161,7 @@ TEST(IsoMp4Writer, VideoWithAStalledAudioTrackIsBoundedNotBuffered) {
   std::fprintf(stderr, "  backlogPeak=%lld dropped=%lld frames=%lld\n",
                static_cast<long long>(writer.videoBacklogPeak()), static_cast<long long>(writer.videoDropped()),
                static_cast<long long>(writer.videoFrames()));
-  EXPECT_TRUE(writer.videoBacklogPeak() <= settings.maxVideoBacklog + 2);
+  EXPECT_TRUE(writer.videoBacklogPeak() <= settings.maxVideoBacklog);
   EXPECT_TRUE(writer.videoDropped() > 0);  // the muxer really does hold video for audio
   EXPECT_TRUE(writer.finalize(100'000'000, error));
 }
@@ -256,6 +256,28 @@ TEST(IsoMp4Writer, GridHeartbeatSubmitsSmallGroupsDuringCameraGaps) {
     EXPECT_EQ(writer.heldRepeats() + writer.prerollFrames(), std::int64_t{fps});
     EXPECT_EQ(writer.videoEnd100ns(), writer.audioEnd100ns());
   }
+}
+
+TEST(IsoMp4Writer, LateCameraAndFinalGridRespectTheBacklogLimit) {
+  MfScope mf;
+  IsoWriterSettings settings;
+  settings.width = 640;
+  settings.height = 360;
+  settings.hardwareEncode = false;
+  settings.constantFps = 30;
+  settings.maxVideoBacklog = 30;
+  IsoMp4Writer writer;
+  std::string error;
+  ASSERT_TRUE(writer.open(testDir() / "writer-gap-limit.mp4", settings, error));
+  std::vector<std::uint8_t> frame(640 * 360 * 3 / 2, 128);
+  // No audio yet. One late arrival must not submit four seconds at once.
+  ASSERT_TRUE(writer.writeVideo(frame.data(), 39'666'667, error));
+  EXPECT_TRUE(writer.videoBacklogPeak() <= settings.maxVideoBacklog);
+  ASSERT_TRUE(writer.finalize(40'000'000, error));
+  EXPECT_TRUE(writer.videoBacklogPeak() <= settings.maxVideoBacklog);
+  EXPECT_EQ(writer.videoFrames() + writer.videoDropped(), std::int64_t{1});
+  EXPECT_EQ(writer.videoFrames() + writer.cadenceRepeats() + writer.prerollFrames(), std::int64_t{120});
+  EXPECT_EQ(writer.videoEnd100ns(), writer.audioEnd100ns());
 }
 
 TEST(IsoMp4Writer, OffGridStopFinishesAWholeFrameAtBothConstantRates) {
