@@ -75,27 +75,35 @@ Outputs: `build\bin\corevideo-edge.exe`, `corevideo-zoom-engine.exe` (with the
 SDK runtime copied beside it), `corevideo-zoom-engine-fake.exe`;
 `app\CoreVideoEdge.Desktop\bin\x64\Release\net10.0\CoreVideoEdge.exe`.
 
-## Windows beta (installer + GitHub pre-release)
+## Windows beta (installer + GitHub prerelease)
 
-```powershell
-$env:ZOOM_SDK_DIR = '...\zoom-sdk-windows-7.1.5.43953\x64'
-.\scripts\package-release.ps1 -TestInstaller     # clean tree required
-```
+Run `./scripts/package-release.ps1 -ZoomSdkDir C:\sdk\x64` from PowerShell on a
+clean Windows x64 development machine. This creates an **unsigned local trial**
+in `out\release\local-…`. It runs native and managed tests, publishes a
+self-contained desktop app, checks the pinned SDK runtime and .NET runtime,
+starts the staged node with the fake engine and renders Routing headlessly.
+It inventories payload files before writing the manifest, unpacks the ZIP for
+verification and builds a per-user NSIS installer. Each deliverable has a
+SHA-256 file. The packaging command never installs software or uploads files.
 
-Builds everything in Release, runs both test suites, publishes the app
-self-contained (the Edge machine needs no .NET install), stages it with the
-node, engines and Zoom SDK runtime, and gates the staged folder (node
-`--version`, node + fake engine answer `state`, app renders Routing
-headlessly). It writes `out\release\<releaseId>\`: the zip, an unsigned NSIS
-`Setup.exe` (per-user, `%LOCALAPPDATA%\Programs\CoreVideoEdge`, Start menu
-shortcut, installs the VC++ runtime only if it is missing), `.sha256` files and
-`build-manifest.json`. `-TestInstaller` also installs silently into a scratch
-folder, re-runs the gates on the installed copy, uninstalls and checks nothing
-is left; it refuses to run where Edge is already installed.
+The [qualification log](docs/RECORDING-PROGRESS.md) tracks the release gates.
+Only after sign-off, use `-SelfSignedTestBeta -ReleaseId test-beta-YYYY-MM-DD-<sha7>`
+with an unused ID for the tested commit. The local CoreVideo test certificate
+signs the Edge executables, owned managed assemblies, uninstaller and installer.
+**This test certificate is self-signed. Windows may warn about the publisher.**
+Do not add a trusted root. Compare the expected signer and all hashes. Keep
+keys, qualification data, scratch folders and the private SDK archive local.
+Never publish the `sdk-assets` draft or upload the whole output directory.
 
-Release id `beta-YYYY-MM-DD-<sha7>`. Publish: push the tag, then
-`gh release create <id> --prerelease --title "CoreVideo Edge <id>" --notes-file <notes>`
-with the five files. Never publish the `sdk-assets` draft.
+Setup uses a new directory for each release in
+`%LOCALAPPDATA%\Programs\CoreVideoEdge-builds`. Close Edge first. Keep the
+previous verified installer. If rollback is needed, finish the take, close
+the app, preserve recordings and settings, uninstall the active build, then
+install the verified previous build into a **new empty directory**. Use an
+isolated recording destination and keep newer unfinished takes offline from
+older versions. Do not use an old uninstaller against the new installation.
+Verify the Start shortcut, installed files, fake-engine startup and settings
+before rejoining a meeting. Test all of this on disposable Windows first.
 
 The release script includes .NET 10.0.16 by default. Before packaging, check
 the [current .NET 10 patch](https://dotnet.microsoft.com/en-us/platform/support/policy/dotnet-core)

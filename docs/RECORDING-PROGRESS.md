@@ -16,7 +16,7 @@
 | 08 · Capacity | Quick write, planned duration, reserve and growth estimates tested. Timed storage and two-source generated load tested. Deployment profile, driver changes and physical volume faults pending. |
 | 09 · Combined load | Streaming slate checks below. Short concurrent tests below. Full-load and long-run gates remain open. |
 | 10 · Handoff | Local copy and retry evidence below. Independent recorder, secondary drive fault and editorial acceptance pending. |
-| 11 · Distribution | Opt-in preview and archive tested. Signing, upgrade, rollback and clean-machine verification remain open. |
+| 11 · Distribution | Opt-in preview and archive tested. Local package and test signing probes below. Signed payload, upgrade, rollback and clean-machine verification remain open. |
 | 12 · Release | Pending full-show profile, authorized live Zoom with Pro receivers, sign-offs and artifact verification. |
 
 ## 01 · Local baseline comparison on 21 December 2026
@@ -160,3 +160,11 @@ Hosted Windows and CodeQL passed at d6435de. These results do not qualify a live
 ## 11 · Support export
 
 Managed tests passed 207 cases after adding the diagnostic snapshot. A fixture embedded canaries in roster, account, URL, meeting, device, relay, warning and marker fields. Only summary.txt and diagnostics.json were archived. Both files matched their preview. Verify the installed UI and retention policy before distribution.
+
+### Packaging checks
+
+The local SDK build for the Record display passed 147 native and 207 managed tests. Eight validator tests passed. The UI now reports last input size, encoder path, peak backlog, inserted silence and audio packet loss. Preflight warns about unverified encoder capacity and the eight-way relay combinations above. A hardware-to-software switch is a separate warning.
+
+A development trial from d6435de with uncommitted packaging changes passed the staged fake-engine state exchange, clean exit and headless Routing render. It verified the restored .NET 10.0.16 runtime, SDK 7.1.5.43953 bin inventory, ZIP readback and three sidecar hashes. This was an unsigned local package. No installer was run on the development PC.
+
+A separate throwaway NSIS fixture compiled with signing enabled for the uninstaller and setup. Verification accepted the expected CoreVideo signer with an untrusted root and rejected a modified probe. No certificate was installed or exported. The self-signed option is authorized only for a labeled test beta. It does not satisfy public publisher trust for production. The hosted installer drill uses synthetic SDK-free builds. Verify the actual signed files on disposable Windows, including upgrade from the previous beta, settings and recording preservation, failed installation and rollback. Runtime redistribution and retention decisions remain open.
