@@ -122,7 +122,7 @@ file in the same change as any substantive work.
   engine, enforces the subscription cap, records ISOs (Media Foundation),
   publishes Monitor previews (`PreviewPublisher`) and feeds to Pro
   (`FeedSender`: NDI via the runtime loaded at run time, SRT via an FFmpeg
-  child per slot).
+  child per slot). Combined rehearsal fails on any additional sender skips during recording.
 - `corevideo-edge-ndi-probe.exe`: receives a named NDI source like Pro's NDI
   input does; used by the validator.
 - `corevideo-zoom-engine.exe` / `-fake.exe` (`native/zoom-engine/`): Pro's

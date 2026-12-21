@@ -410,6 +410,10 @@ async function main() {
     const checked = await send('record-preflight', fields);
     if (!check(checked.ok && checked.preflight?.reserveBytes === fields.reserveBytes &&
         checked.preflight?.bytesPerSecond === picks.length * (bitrate * 125000 + 24000), 'preflight rate and reserve match the selected inputs')) return;
+    const encoderCheck = checked.preflight.checks?.find(c => c.name === 'encoder');
+    check(encoderCheck?.severity === 'warning' && encoderCheck.evidence.includes(software ? 'software requested' : 'hardware requested') &&
+      (!concurrent || encoderCheck.evidence.includes(feeds.toUpperCase())),
+      'preflight distinguishes storage from unverified encoder and relay capacity');
     plan = {...fields, configurationRevision:checked.preflight.configurationRevision};
   }
   const start = await send('record-start', plan);

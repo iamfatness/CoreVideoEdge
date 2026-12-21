@@ -504,9 +504,24 @@ void EdgeController::pollPreflight() {
     const std::string action = !ok ? "Check drive access or choose a larger destination."
         : checkPlan_.minutes ? "Rehearse the exact encoder and relay load before production."
                              : "Duration unchecked. Set planned minutes for a production check.";
-    report.emplace("checks", Json::Array{Json::Object{{"name","storage"}, {"severity", !ok ? "error" :
+    Json::Array checks{Json::Object{{"name","storage"}, {"severity", !ok ? "error" :
         estimate.warning.empty() && checkPlan_.minutes ? "pass" : "warning"}, {"evidence", evidence},
-        {"action", action}}});
+        {"action", action}}};
+    const auto slots = book_.selections();
+    const auto armed = std::count_if(slots.begin(), slots.end(), [](const auto& s) { return s.iso; });
+    const auto mode = feeds_.mode();
+    const bool combined = mode != FeedMode::Off;
+    std::string load = std::to_string(armed) + " ISOs, " +
+        (options_.config.hardwareEncode ? "hardware requested" : "software requested");
+    if (combined) load += ", " + std::to_string(slots.size()) + " " + (mode == FeedMode::Srt ? "SRT" : "NDI") + " feeds";
+    load += ". Encoder capacity unverified.";
+    std::string next = "Test this load with generated media. Check each encoder for software fallback.";
+    if (combined && slots.size() >= 8 && armed >= 8)
+      next = mode == FeedMode::Srt
+        ? "Eight-way SRT is unqualified. Hardware sessions may run out and switch ISOs to software."
+        : "Eight-way NDI is unqualified. Check for skipped relay frames with all receivers connected.";
+    checks.emplace_back(Json::Object{{"name","encoder"}, {"severity","warning"}, {"evidence",load}, {"action",next}});
+    report.emplace("checks", std::move(checks));
     preflightResult_ = Json(std::move(report));
     output_(Json(Json::Object{{"type","result"}, {"id",checkId_}, {"ok",ok},
         {"error", estimate.refusal}, {"preflight", preflightResult_}}).stringify(), false);
@@ -1436,7 +1451,8 @@ Json EdgeController::buildState() const {
         if (h.state == "opening" || h.state == "finalizing") warning += " Waiting for S" + std::to_string(h.slot) + ".";
     }
   }
-  if (active && rawMediaActive_ && !*rawMediaActive_ && warning.empty()) {
+  const bool permissionLost = active && rawMediaActive_ && !*rawMediaActive_;
+  if (permissionLost && warning.empty()) {
     warning = "Zoom raw data is not active (the host has not allowed this node to record). ISOs hold black and silence until it is.";
   }
   Json::Array warningList;
@@ -1444,6 +1460,8 @@ Json EdgeController::buildState() const {
     recording.emplace("warning", warning);
     warningList.emplace_back(warning);
   }
+  if (permissionLost && warning.rfind("Zoom raw data", 0) != 0)
+    warningList.emplace_back("Zoom raw data is not active. Check host recording permission.");
   if (!diskWarning_.empty() && diskWarning_ != warning) warningList.emplace_back(diskWarning_);
   if (take_.phase() == TakePhase::Recording && !session_.volumeWarning().empty() &&
       session_.volumeWarning() != diskWarning_ && session_.volumeWarning() != warning)
@@ -1469,6 +1487,9 @@ Json EdgeController::buildState() const {
         {"audioLostPackets", static_cast<double>(h.audioLostPackets)},
     };
     if (!h.encoder.empty()) row.emplace("encoder", h.encoder);
+    if (options_.config.hardwareEncode && h.encoder == "software")
+      warningList.emplace_back("S" + std::to_string(h.slot) +
+          " switched to software encoding. Monitor CPU and backlog. Rehearse this load before production.");
     if (h.lastWidth) {
       row.emplace("width", static_cast<double>(h.lastWidth));
       row.emplace("height", static_cast<double>(h.lastHeight));

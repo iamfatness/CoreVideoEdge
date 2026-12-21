@@ -79,7 +79,8 @@ export async function startReceivers({mode, state, send, check, waitFor, sleep, 
       check(complete() && !unexpectedLoss, 'all receivers connected through record-stop, unexpected disconnect samples ' + unexpectedLoss);
       for (const initial of start) {
         const f = status(initial.slot);
-        check(f && f.framesSent > initial.framesSent && f.audioSeconds > initial.audioSeconds,
+        check(f && f.framesSent > initial.framesSent && f.audioSeconds > initial.audioSeconds &&
+          f.framesSkipped === initial.framesSkipped,
           'S' + initial.slot + ' relay progressed, skipped frames ' + (f?.framesSkipped - initial.framesSkipped));
       }
       await Promise.all(all.map(l => l.done));

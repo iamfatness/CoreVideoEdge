@@ -17,6 +17,7 @@ public sealed class IsoRowViewModel : ObservableObject
     public string Lost { get; private set; } = "";
     public bool LostNonZero { get; private set; }
     public string Held { get; private set; } = "";
+    public string MediaDetail { get; private set; } = "";
     public string Cadence { get; private set; } = "";
     public double? AudioDb { get; private set; }
     public bool MeterVisible => AudioDb is not null;
@@ -38,7 +39,10 @@ public sealed class IsoRowViewModel : ObservableObject
         TagTone = Tone.Accent;
         Failed = false;
         Warning = sub.Present ? null : "Left the meeting. Start is refused while an ISO guest is away.";
-        AccessibleName = $"{SlotTag}, {Name}, ISO armed";
+        var received = p is { Receiving: true, ReceivedWidth: > 0, ReceivedHeight: > 0 }
+            ? $"{p.ReceivedWidth}×{p.ReceivedHeight}" : "unavailable";
+        MediaDetail = $"Requested {sub.Resolution}p · Receiving {received} · Encoder unchecked";
+        AccessibleName = $"{SlotTag}, {Name}, ISO armed, {MediaDetail}";
         RaiseAll();
     }
 
@@ -70,8 +74,13 @@ public sealed class IsoRowViewModel : ObservableObject
             _ => (s.State.ToUpperInvariant(), Tone.Neutral),
         };
         Failed = s.State == "failed";
+        var input = s.Width is > 0 && s.Height is > 0 ? $"{s.Width}×{s.Height}" : "unknown";
+        var backlog = s.EncoderBacklogPeak is long peak ? $" · Peak queue {peak}" : "";
+        var audio = s.AudioLostPackets > 0 ? $" · Lost audio packets {s.AudioLostPackets}" : "";
+        var silence = s.SilenceSamples > 0 ? $" · Inserted silence {s.SilenceSamples / 48000d:F1} s" : "";
+        MediaDetail = $"Last input {input} · Encoder {s.Encoder ?? "unknown"}{backlog}{audio}{silence}";
         Warning = s.Warning;
-        AccessibleName = $"{SlotTag}, {Name}, {Tag.ToLowerInvariant()}, {Frames} frames, lost {Lost}" + (HasWarning ? $", {Warning}" : "");
+        AccessibleName = $"{SlotTag}, {Name}, {Tag.ToLowerInvariant()}, {Frames} frames, lost {Lost}, {MediaDetail}" + (HasWarning ? $", {Warning}" : "");
         RaiseAll();
     }
 
@@ -80,7 +89,7 @@ public sealed class IsoRowViewModel : ObservableObject
         foreach (var n in new[]
                  {
                      nameof(Name), nameof(FileName), nameof(FilePath), nameof(Duration), nameof(Frames), nameof(Lost),
-                     nameof(LostNonZero), nameof(Held), nameof(Cadence), nameof(AudioDb), nameof(MeterVisible), nameof(Size),
+                     nameof(LostNonZero), nameof(Held), nameof(MediaDetail), nameof(Cadence), nameof(AudioDb), nameof(MeterVisible), nameof(Size),
                      nameof(Tag), nameof(TagTone), nameof(Failed), nameof(Warning), nameof(HasWarning), nameof(AccessibleName),
                  })
             Raise(n);

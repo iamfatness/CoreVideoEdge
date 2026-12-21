@@ -166,6 +166,7 @@
                                        Foreground="{Binding TagTone, Converter={x:Static c:ToneBrushConverter.Instance}, ConverterParameter=ink}" />
                           </Border>
                         </Grid>
+                        <TextBlock Classes="secondary" Text="{Binding MediaDetail}" FontSize="12" Margin="40,0,0,8" TextWrapping="Wrap" />
                         <StackPanel Orientation="Horizontal" Spacing="6" Margin="40,0,0,8" IsVisible="{Binding HasWarning}">
                           <c:Icon Width="14" Height="14" Data="{StaticResource IconAlertTriangle}" Foreground="{StaticResource WarnBrush}"
                                   IsVisible="{Binding !Failed}" />

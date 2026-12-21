@@ -85,6 +85,14 @@ public sealed class ViewModelCommandTests
         var row = new IsoRowViewModel(2);
         row.ApplyStream(stream, null);
         Assert.Equal("WRITER STALLED", row.Tag);
+        Assert.Contains("Encoder unknown", row.MediaDetail);
+        row.ApplyStream(stream with { Width = 1280, Height = 720, Encoder = "software", EncoderBacklogPeak = 32,
+            AudioLostPackets = 1, SilenceSamples = 48000 }, null);
+        Assert.Contains("1280×720", row.MediaDetail);
+        Assert.Contains("software", row.AccessibleName);
+        Assert.Contains("Peak queue 32", row.MediaDetail);
+        Assert.Contains("Lost audio packets 1", row.MediaDetail);
+        Assert.Contains("Inserted silence", row.MediaDetail);
         Assert.Contains("observed", row.Size);
         Assert.Null(stream.Bytes);
         row.ApplyStream(stream with { WriterHeartbeatMs = 10, MsSinceVideo = 4200 }, null);
@@ -92,6 +100,10 @@ public sealed class ViewModelCommandTests
         row.ApplyStream(stream with { WriterHeartbeatMs = 10, ProbeFailed = true }, null);
         Assert.Equal("Unknown", row.Size);
         Assert.Equal("REC", row.Tag);
+        row.ApplyArmed(new(2, 7, "Guest", true, true, false), null);
+        Assert.Contains("Requested 1080p", row.MediaDetail);
+        Assert.Contains("Receiving unavailable", row.MediaDetail);
+        Assert.DoesNotContain("software", row.MediaDetail);
     }
 
     [Fact]

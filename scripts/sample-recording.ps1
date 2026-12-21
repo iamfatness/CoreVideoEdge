@@ -29,11 +29,14 @@ while (!$owner.HasExited) {
   }
   $after = $gpu.ReadCategory()['Utilization Percentage']
   $util = @{}
+  $systemPeak = $null
   foreach ($key in $after.Keys) {
     if ($key -notmatch '^pid_(\d+)_') { continue }
     $procId = [int]$Matches[1]
-    if (!$parents[$procId] -or !$before.Contains($key)) { continue }
+    if (!$before.Contains($key)) { continue }
     $value = [Diagnostics.CounterSample]::Calculate($before[$key].Sample,$after[$key].Sample)
+    $systemPeak = [Math]::Max([double]$systemPeak, [double]$value)
+    if (!$parents[$procId]) { continue }
     $util[$procId] = [Math]::Max([double]$util[$procId], [double]$value)
   }
   $before = $after
@@ -56,7 +59,7 @@ while (!$owner.HasExited) {
   }
   $prior = $measured
   [ordered]@{ utc=[DateTimeOffset]::UtcNow.ToUnixTimeMilliseconds(); processes=@($rows)
-    diskWriteMs=1000*$disk.NextValue(); gpuCounters=$after.Count; drivers=$drivers; logicalProcessors=$logical
+    systemPeakEnginePct=$systemPeak; diskWriteMs=1000*$disk.NextValue(); gpuCounters=$after.Count; drivers=$drivers; logicalProcessors=$logical
   } | ConvertTo-Json -Depth 5 -Compress
   $wait = $due - $clock.ElapsedMilliseconds
   if ($wait -gt 0 -and $owner.WaitForExit([int]$wait)) { break }

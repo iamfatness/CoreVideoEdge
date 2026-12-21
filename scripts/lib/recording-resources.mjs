@@ -57,17 +57,18 @@ export function monitor({node, outDir, here, check, state}) {
       const series = rows.flatMap(s => s.processes);
       const max = values => values.filter(Number.isFinite).reduce((a,v) => Math.max(a ?? 0,v), null);
       const peak = {diskWriteMs:max(rows.map(s => s.diskWriteMs)),
-        gpuPct:max(series.map(p => p.gpuPeakEnginePct)), cpuPct:max(series.map(p => p.cpuPct)),
+        systemGpuPct:max(rows.map(s => s.systemPeakEnginePct)), gpuPct:max(series.map(p => p.gpuPeakEnginePct)), cpuPct:max(series.map(p => p.cpuPct)),
         privateBytes:max(series.map(p => p.privateBytes)), handles:max(series.map(p => p.handles))};
       const coverage = rows.length >= Math.floor((end-start)/5000) - 1 &&
-        rows.every((s,i) => s.gpuCounters > 0 && s.drivers.length && Number.isFinite(s.diskWriteMs) &&
+        rows.every((s,i) => s.gpuCounters > 0 && Number.isFinite(s.systemPeakEnginePct) && s.drivers.length && Number.isFinite(s.diskWriteMs) &&
           s.utc - (i ? rows[i-1].utc : start) < 7000 &&
           s.processes.some(p => p.pid === node.pid) &&
           s.processes.filter(p => p.role === 'corevideo-edge-iso').length === count) &&
         end - (rows.at(-1)?.utc ?? 0) < 7000;
-      check(!failed && coverage && peak.cpuPct !== null && peak.gpuPct !== null,
+      check(!failed && coverage && peak.cpuPct !== null && (peak.gpuPct !== null || rows.every(s => s.writers.length === count &&
+          s.writers.every(w => w.encoder === 'software') && s.gpuCounters > 0)),
         rows.length + ' five-second resource samples, peak process CPU ' + peak.cpuPct + '%, GPU ' +
-        peak.gpuPct?.toFixed(1) + '%, private bytes ' + peak.privateBytes + ', handles ' + peak.handles +
+        (peak.gpuPct == null ? 'no attributed engine, system peak ' + peak.systemGpuPct?.toFixed(1) + '%' : peak.gpuPct.toFixed(1) + '%') + ', private bytes ' + peak.privateBytes + ', handles ' + peak.handles +
         ', drive write ' + peak.diskWriteMs?.toFixed(2) + ' ms');
       const trend = growth(rows, start, end);
       if (end - start >= 2400000) check(trend.status === 'pass', 'resource growth ' + trend.status);

@@ -139,6 +139,18 @@ The first two-source ten-cycle run **failed** the 10 percent idle private-memory
 
 The 30-cycle extension also failed, from 3,649,536 to 4,149,248 private bytes (+13.7 percent). The controller retained the last process handles and mapping objects until the next take. Discard finished writers after copying terminal health and confirming exit. An initial ten-cycle retest passed from 3,616,768 to 3,801,088 bytes (+5.1 percent), 130 handles on every idle sample. This is insufficient to attribute the earlier growth to those resources. Retest 30 cycles and the hour before closing.
 
+### Load retests after d6435de
+
+| Synthetic Windows x64 profile | Measured result | Decision |
+| --- | --- | --- |
+| Two 1080p30 sources, 30 cycles of 10 seconds | Stopped on cycle six. Peak encoder backlogs 28 and 32, zero reported media loss in that take. | Fail. Limit 30. The 30-cycle trend remains open. |
+| Eight 1080p30 sources, three silent, combined NDI for 60 s | Storage wrote 683,212,800 bytes in 30 s, worst 67.030 ms. All 30 slates, worst A/V skew 33.4 ms, spread 5.5 ms. No ISO loss. Sender skips by slot 1, 2, 2, 3, 5, 7, 5, 3. | Fail. Added a gate for relay skips during capture. |
+| Same profile with SRT, first attempt | Storage wrote 683,212,800 bytes in 30.001 s, worst 64.355 ms, six missed deadlines. | Fail before capture. |
+| SRT retest without a concurrent build | Same write count and duration, worst 52.992 ms, no missed deadlines. All eight receivers through stop with zero reported skips. All 30 slates, worst skew 22.4 ms, spread 12.8 ms. Four ISOs used software encoding. | Fail for requested hardware profile. Mixed encoding needs a separate rehearsal. |
+| Two 720p30 software outputs, 60 s with 15-minute plan | Storage and all 30 slates passed, worst skew 6.3 ms, spread 0 ms. GPU counters distinguish system activity from processes without an attributed engine. | Short synthetic pass only. |
+
+Hosted Windows and CodeQL passed at d6435de. These results do not qualify a live show or establish a cause for storage or relay stalls.
+
 ## 10 · Handoff
 
 - Hosted Windows and CodeQL passed at f18c086. A local SDK build passed 147 native and 206 managed tests. Copy fixtures verify a known SHA-256 value, an identical existing file, corrupt data, a hard link, cancellation and a different existing report.
