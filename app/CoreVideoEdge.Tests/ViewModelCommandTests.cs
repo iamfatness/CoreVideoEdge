@@ -62,6 +62,25 @@ public sealed class ViewModelCommandTests
         "\"recording\":{\"active\":true,\"elapsedMs\":5000,\"streams\":[{\"index\":1,\"slot\":1,\"name\":\"Ann\",\"participantId\":101,\"path\":\"D:\\\\EdgeISO\\\\x\\\\ISO-01-Ann.mp4\",\"state\":\"recording\",\"videoFrames\":150,\"videoLost\":0,\"audioSamples\":240000,\"silenceSamples\":0,\"audioLostPackets\":0}]}");
 
     [Fact]
+    public void AFinalizedFileWithLossPromptsReview()
+    {
+        var (vm, _, _) = Make(Recording);
+        vm.Apply(EdgeState.Parse("""
+            {"type":"state","phase":"in-meeting","recording":{"active":false,"streams":[
+              {"index":1,"slot":1,"name":"Ann","state":"finalized","warning":"Media loss"}]}}
+            """));
+        Assert.Contains("warnings", vm.Toast);
+    }
+
+    [Fact]
+    public void RoomMoveBlocksStartAndRoutingWarningsReachTheOperator()
+    {
+        var (vm, _, _) = Make(InMeeting.Replace("\"engineOn\":true", "\"engineOn\":true,\"movingRooms\":true,\"configWarning\":\"Duplicate name\""));
+        Assert.Contains("room move", vm.Record.StartBlockedReason);
+        Assert.Contains(vm.BannerItems, b => b.Problem == "Duplicate name");
+    }
+
+    [Fact]
     public async Task EngineToggleSendsTheOppositeOfTheNodeState()
     {
         var (vm, node, _) = Make(InMeeting);

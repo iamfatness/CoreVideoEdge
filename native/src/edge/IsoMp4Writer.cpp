@@ -281,7 +281,9 @@ std::int64_t IsoMp4Writer::videoBacklog() const {
 bool IsoMp4Writer::repeatHeldVideo(std::int64_t pts100ns, std::string& error) {
   if (!writing_ || !pendingBuffer_ || pts100ns <= pendingPts100ns_) return true;
   if (videoBacklog() > settings_.maxVideoBacklog) return true;  // the held frame just runs longer
-  if (constantRate()) return fillGridTo(gridIndex(pts100ns) + 1, error, true);  // the grid IS the repeat
+  // A stall heartbeat covers elapsed time, not a new frame starting at the
+  // heartbeat. Use the same exclusive end as finalize() to avoid an extra slot.
+  if (constantRate()) return fillGridTo(gridIndex(pts100ns), error, true);
   const Microsoft::WRL::ComPtr<IMFMediaBuffer> held = pendingBuffer_;
   if (!flushPendingVideo(pts100ns, error)) return false;
   pendingBuffer_ = held;

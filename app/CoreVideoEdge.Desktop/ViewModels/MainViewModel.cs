@@ -116,9 +116,12 @@ public sealed class MainViewModel : ObservableObject
         if (previous?.Recording == true && !state.Recording && state.Streams.Count > 0)
         {
             var saved = state.Streams.Count(s => s.State == "finalized");
-            ShowToast(saved == state.Streams.Count
-                ? $"Recording saved, {Format.Plural(saved, "file", "files")}"
-                : $"Recording stopped: {saved} of {state.Streams.Count} files saved");
+            if (saved != state.Streams.Count)
+                ShowToast($"Recording stopped: {saved} of {state.Streams.Count} files saved");
+            else if (state.RecordingWarning is not null || state.Streams.Any(s => s.Warning is not null))
+                ShowToast("Files saved with warnings. Check Record.");
+            else
+                ShowToast($"Recording saved, {Format.Plural(saved, "file", "files")}");
         }
         Connect.Apply(state);
         Routing.Apply(state);
@@ -312,6 +315,8 @@ public sealed class MainViewModel : ObservableObject
                 "If it stays silent, leave and join again."));
         if (s.Recording && s.RecordingWarning is not null)
             items.Add(new BannerItem(s.RecordingWarning, "The take is still running. Fix the cause or stop recording."));
+        if (s.ConfigWarning is not null)
+            items.Add(new BannerItem(s.ConfigWarning, "Check guest names and assignments on Routing."));
         var failed = s.Streams.Where(x => x.State == "failed").ToList();
         if (failed.Count > 0)
             items.Add(new BannerItem($"ISO failed for {string.Join(", ", failed.Select(f => f.Name))}: {failed[0].Warning ?? "the writer stopped"}.",

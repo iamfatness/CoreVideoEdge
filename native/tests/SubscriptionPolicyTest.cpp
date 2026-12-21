@@ -99,6 +99,38 @@ TEST(SubscriptionPolicy, ARejoinedGuestKeepsTheirSlot) {
   EXPECT_TRUE(book.findBySlot(1)->present);
 }
 
+TEST(SubscriptionPolicy, AmbiguousNamesNeverPickTheFirstRosterEntry) {
+  SubscriptionBook book;
+  std::vector<SubscriptionAction> actions;
+  book.setConfigNames({"Alice"});
+  book.applyRoster({{101, "Alice"}, {102, "ALICE"}}, actions);
+  EXPECT_TRUE(actions.empty());
+  EXPECT_FALSE(book.configWarning().empty());
+  book.applyRoster({{101, "Alice"}}, actions);
+  ASSERT_TRUE(actions.size() == 1);
+  actions.clear();
+  book.applyRoster({{102, "Alice"}, {103, "Alice"}}, actions);
+  EXPECT_TRUE(actions.empty());
+  EXPECT_FALSE(book.findBySlot(1)->present);
+  book.applyRoster({{102, "Alice"}}, actions);
+  EXPECT_TRUE(actions.empty());  // the remaining namesake is still not identified
+  book.applyRoster({{102, "Alice"}, {101, "Alice"}}, actions);
+  ASSERT_TRUE(actions.size() == 1);
+  EXPECT_EQ(actions[0].participantId, 101u);
+  EXPECT_TRUE(book.configWarning().empty());
+}
+
+TEST(SubscriptionPolicy, OneNewGuestCannotChooseBetweenTwoDepartedSlots) {
+  SubscriptionBook book;
+  std::vector<SubscriptionAction> actions;
+  book.request({101, "Alice"}, true, actions);
+  book.request({102, "Alice"}, true, actions);
+  actions.clear();
+  book.applyRoster({{103, "Alice"}}, actions);
+  EXPECT_TRUE(actions.empty());
+  EXPECT_FALSE(book.configWarning().empty());
+}
+
 TEST(SubscriptionPolicy, ConfigNamesAreSubscribedWhenPresentAndRespectTheCap) {
   SubscriptionBook book(2);
   book.setConfigNames({"guest 1", "Guest 2", "Guest 3"});

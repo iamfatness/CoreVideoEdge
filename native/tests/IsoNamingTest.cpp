@@ -31,6 +31,29 @@ TEST(IsoDisk, WarnsUnderAnHour) {
   const auto d = estimateDisk(30ull * 1000 * 1000 * 1000, 6, writer);
   EXPECT_TRUE(d.refusal.empty());
   EXPECT_FALSE(d.warning.empty());
+  EXPECT_TRUE(d.warning.find("36 minutes") != std::string::npos);
+  const auto low = estimateDisk(d.bytesPerSecond * 45, 6, writer);
+  EXPECT_FALSE(low.refusal.empty());
+  EXPECT_TRUE(low.warning.find("less than a minute") != std::string::npos);
+}
+
+TEST(IsoSession, DistinguishesFileCompletionFromMediaLoss) {
+  IsoSourceHealth h;
+  h.state = "finalized";
+  EXPECT_FALSE(allIsosFinalized({}));
+  EXPECT_FALSE(allIsosFinalized({h}));
+  h.bytes = 1024;
+  EXPECT_TRUE(allIsosFinalized({h}));
+  EXPECT_FALSE(isoMediaWarning(h).empty());
+  h.videoFrames = 30;
+  EXPECT_TRUE(isoMediaWarning(h).empty());  // A muted guest is normal.
+  h.audioLostPackets = 1;
+  EXPECT_FALSE(isoMediaWarning(h).empty());
+  const auto saved = h;
+  h.state = "failed";
+  h.warning = "write failed";
+  EXPECT_FALSE(allIsosFinalized({saved, h}));
+  EXPECT_EQ(isoMediaWarning(h), h.warning);
 }
 
 TEST(IsoConform, A360pRampFrameIsScaledIntoTheFullSizeFile) {

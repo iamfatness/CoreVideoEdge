@@ -66,6 +66,7 @@
 #include "engine-writer.h"  // EngineIpc::init / EngineIpc::write (thread-safe)
 #include "fake-comms.h"     // Edge delta 8: talkback emulation
 
+#include <algorithm>
 #include <atomic>
 #include <chrono>
 #include <cmath>
@@ -243,7 +244,7 @@ struct AudioToneTarget {
 // ── A/V CLAP: content-level sync measurement without a person or a meeting ───
 // The real clap test needs someone in a live meeting clapping at a camera. This
 // synthesizes the same event: at a known instant the video goes FULL WHITE for
-// exactly one frame and the audio carries a full-scale burst at the SAME instant.
+// one frame by default and the audio carries a full-scale burst at the SAME instant.
 // Record it, find both events in the file, and the separation IS the pipeline's
 // content-level A/V skew — the number no stream-alignment check can see.
 //
@@ -471,8 +472,7 @@ static void produce_frame_locked(Target& t, uint64_t tick) {
         std::memset(yp, pulse, static_cast<size_t>(pulseRows) * w);
     }
 
-    // A/V clap: one full-white frame. Restored on the very next frame, so the
-    // event is exactly one frame long and unambiguous to find in the recording.
+    // A/V clap: restore the gradient after the last flash frame.
     if (t.clapRestore) {
         std::memcpy(yp, t.luma.data(), y_len);
         t.clapRestore = false;
@@ -659,6 +659,12 @@ static void producer_loop() {
         try { clapIntervalMs = std::stoi(c); } catch (...) {}
         if (clapIntervalMs < 0) clapIntervalMs = 0;
     }
+    // When testing frame-rate conversion the flash must span a whole output
+    // frame or the decimator can legitimately discard the only white frame.
+    int flashFrames = 1;
+    if (const char* c = std::getenv("COREVIDEO_FAKE_FLASH_FRAMES")) {
+        try { flashFrames = std::clamp(std::stoi(c), 1, 8); } catch (...) {}
+    }
     const uint64_t clapEveryTicks =
         clapIntervalMs > 0
             ? (std::max)(static_cast<uint64_t>(1),
@@ -700,8 +706,11 @@ static void producer_loop() {
                 // at an arbitrary moment still captures several.
                 if (clapEveryTicks > 0 && tick % clapEveryTicks == 0) {
                     g_clapInstant = clock::now();
-                    for (auto& [uuid, t] : g_targets) t.clapPending = true;
                     for (auto& [uuid, a] : g_audioTargets) a.clapPending = true;
+                }
+                if (clapEveryTicks && tick >= clapEveryTicks &&
+                    tick % clapEveryTicks < static_cast<uint64_t>(flashFrames)) {
+                    for (auto& [uuid, t] : g_targets) t.clapPending = true;
                 }
                 // COREVIDEO_FAKE_NO_VIDEO=1: audio-only mode for the audio soak
                 // (4x video synthesis saturated the box: worker 43.6/50 ticks/s

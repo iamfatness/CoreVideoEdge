@@ -115,8 +115,7 @@ struct PreviewPublisher::Slot {
   std::uint32_t publishSeq = 0;
   PreviewMeasure measure;
   std::int64_t lastFrameMs = 0;
-  std::int64_t windowStartMs = 0;
-  std::uint64_t windowFrames = 0;
+  PreviewRate rate;
   float windowPeak = 0.0f;
   std::int64_t audioWindowStartMs = 0;
   bool audioSeenInWindow = false;
@@ -238,7 +237,6 @@ void PreviewPublisher::run() {
       put<std::int32_t>(h, 40, INT32_MIN);
       slots_[w.slot] = std::move(slot);
     }
-    const auto now = steadyMs();
     std::map<int, PreviewMeasure> measures;
     for (auto& [index, slot] : slots_) {
       if (!slot->video.ptr) {
@@ -253,7 +251,7 @@ void PreviewPublisher::run() {
         const auto& header = *static_cast<const ShmAudioRingHeader*>(slot->audio.ptr);
         slot->audioNext = header.magic == kAudioRingMagic ? header.write_counter : 0;  // live only
       }
-      publishSlot(*slot, now);
+      publishSlot(*slot, steadyMs());
       measures[index] = slot->measure;
     }
     {
@@ -266,6 +264,7 @@ void PreviewPublisher::run() {
 
 void PreviewPublisher::publishSlot(Slot& slot, std::int64_t nowMs) {
   bool newFrame = false;
+  std::uint32_t delivered = 0;
   if (slot.video.ptr) {
     const auto* header = static_cast<const volatile ShmFrameHeader*>(slot.video.ptr);
     const std::uint32_t before = header->sequence;
@@ -282,22 +281,16 @@ void PreviewPublisher::publishSlot(Slot& slot, std::int64_t nowMs) {
         // The engine's sequence advances by 2 per frame (odd while writing), so
         // the delta counts every frame Zoom delivered, not just the ones this
         // 15 Hz preview happened to sample: the fps is the source's.
-        const std::uint32_t delivered = slot.lastSequence ? (before - slot.lastSequence) / 2 : 1;
+        delivered = slot.lastSequence ? (before - slot.lastSequence) / 2 : 1;
         slot.lastSequence = before;
         slot.measure.sourceWidth = w;
         slot.measure.sourceHeight = h;
         slot.measure.frames += delivered;
-        slot.windowFrames += delivered;
         slot.lastFrameMs = nowMs;
       }
     }
   }
-  if (slot.windowStartMs == 0) slot.windowStartMs = nowMs;
-  if (nowMs - slot.windowStartMs >= 1000) {
-    slot.measure.fpsX100 = static_cast<int>(slot.windowFrames * 100000 / static_cast<std::uint64_t>(nowMs - slot.windowStartMs));
-    slot.windowFrames = 0;
-    slot.windowStartMs = nowMs;
-  }
+  slot.measure.fpsX100 = slot.rate.observe(nowMs, delivered);
   // Audio: peak of everything that arrived since the last read, over ~100 ms.
   if (slot.audio.ptr) {
     slot.chunks.clear();

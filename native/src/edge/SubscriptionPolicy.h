@@ -49,6 +49,7 @@ struct Selection {
   bool fromConfig = false;
   int height = 1080;              // Zoom feed requested: 1080 | 720 | 360
   int fps = 0;                    // ISO + SRT feed rate: 0 = as Zoom sends, 30, 60
+  bool ambiguousName = false;     // once shared, a name alone cannot identify a returning guest
 };
 
 inline bool isSlotFps(int fps) { return fps == 0 || fps == 30 || fps == 60; }
@@ -126,6 +127,7 @@ class SubscriptionBook {
         s.fps = existing->fps;
         s.iso = existing->iso;
         s.fromConfig = existing->fromConfig;
+        s.ambiguousName = existing->ambiguousName;
         const int from = existing->slot;
         out.push_back({SubscriptionAction::Kind::Unsubscribe, from, who.id, "moved"});
         eraseSlot(from);
@@ -224,28 +226,47 @@ class SubscriptionBook {
         out.push_back({SubscriptionAction::Kind::Subscribe, s.slot, s.participantId, "returned"});
       }
     }
-    for (const auto& r : roster) {
-      if (r.isMe || r.id == 0 || findByParticipant(r.id)) continue;
-      for (auto& s : selections_) {
-        if (!s.present && s.displayName == r.name && !r.name.empty()) {
-          s.present = true;
-          s.participantId = r.id;
-          out.push_back({SubscriptionAction::Kind::Subscribe, s.slot, r.id, "rejoined"});
-          break;
-        }
-      }
-    }
     configWarning_.clear();
+    // Never use roster order to decide whose media goes into an existing ISO.
+    auto uniqueGuest = [&](const std::string& name, Selection* held = nullptr) -> const RosterEntry* {
+      const RosterEntry* match = nullptr;
+      for (const auto& r : roster) {
+        if (r.isMe || !r.id || !namesEqualIgnoreCase(r.name, name)) continue;
+        if (match) {
+          if (held) held->ambiguousName = true;
+          else configWarning_ = "Multiple guests named \"" + name + "\". Automatic routing paused for this name.";
+          return nullptr;
+        }
+        match = &r;
+      }
+      return match;
+    };
+    for (auto& s : selections_) {
+      if (s.displayName.empty()) continue;
+      const auto* r = uniqueGuest(s.displayName, &s);
+      if (s.present) continue;
+      if (std::count_if(selections_.begin(), selections_.end(), [&](const Selection& other) {
+            return namesEqualIgnoreCase(other.displayName, s.displayName);
+          }) > 1) {
+        s.ambiguousName = true;
+      }
+      if (s.ambiguousName) {
+        configWarning_ = "Name shared by multiple guests. Holding S" + std::to_string(s.slot) + " for the original Zoom ID.";
+        continue;
+      }
+      if (!r || r->name != s.displayName || findByParticipant(r->id)) continue;
+      s.present = true;
+      s.participantId = r->id;
+      out.push_back({SubscriptionAction::Kind::Subscribe, s.slot, r->id, "rejoined"});
+    }
     for (const auto& wanted : configNames_) {
       if (wanted.empty()) continue;
       const bool alreadyHeld = std::any_of(selections_.begin(), selections_.end(), [&](const Selection& s) {
         return namesEqualIgnoreCase(s.displayName, wanted);
       });
       if (alreadyHeld) continue;
-      const auto match = std::find_if(roster.begin(), roster.end(), [&](const RosterEntry& r) {
-        return !r.isMe && namesEqualIgnoreCase(r.name, wanted);
-      });
-      if (match == roster.end()) continue;
+      const auto* match = uniqueGuest(wanted);
+      if (!match) continue;
       const auto refusal = request(*match, true, out, "config");
       if (!refusal.empty() && configWarning_.empty()) {
         configWarning_ = "Config lists \"" + wanted + "\" but all " + std::to_string(cap_) +

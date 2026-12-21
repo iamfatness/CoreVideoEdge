@@ -29,8 +29,8 @@ Every command may carry an `"id"`; the reply echoes it:
 | `iso` | `slot`, `on` | Whether the subscribed source gets an ISO. Fixed while recording. |
 | `set-record-folder` | `path` | Not while recording. |
 | `set-file-prefix` | `prefix` | Not while recording. |
-| `record-start` | | Refused (with the reason) for: no folder, uncreatable/unwritable folder, under 10 minutes of disk for this load, no ISO sources, a selected ISO guest who has left. All files open or none do. |
-| `record-stop` | | Finalizes every file in parallel, rewrites `manifest.json`. |
+| `record-start` | | Requires Engine On, confirmed active raw media and a settled room. Requires a writable folder with at least 2 GiB and ten minutes of capacity at this load, and at least one armed ISO. All armed guests must be present. All files open or none do. |
+| `record-stop` | | Finalizes files in parallel and rewrites `manifest.json`. Returns `ok:false` if any file failed to finalize or the final manifest could not be written. Check `recording.active` and the streams before retrying. The take can be stopped even when saving failed. |
 | `engine` | `on` (default true) | Engine On: `true` asks Zoom for raw media (and asks the host for record permission when this account lacks it); `false` releases it. Refused off while recording. Applies when next in a meeting if sent before joining. The routing is re-sent automatically when raw media returns. |
 | `set-feeds` | `mode` (`off`/`ndi`/`srt`), `srtHost`, `srtBasePort` (10000), `srtLatencyMs` (120), `srtPassphrase` | Live feeds of every routed slot to CoreVideo Pro. NDI source `CoreVideo Edge <node> S<n>`; SRT caller to `srtHost:srtBasePort+n-1` (Pro's SRT input listeners). The passphrase is never logged or published. Refused with the reason when the NDI runtime or FFmpeg is missing. |
 | `set-record-format` | `height` (1080 or 720) | 16:9 at that height. Not while recording. The frame rate is per slot (`set-fps`); a non-zero `fps` here is refused. Constant 30/60 snaps every frame to the grid; repeats and skips are counted. |
@@ -104,7 +104,15 @@ estimated or defaulted for display.
   stalled (once a second, so the video track keeps advancing). They are not
   frames and are not in `videoFrames`.
 - After `record-stop`, `recording.streams` keeps the finished take's final
-  health until the next take starts.
+  health until the next take starts. The manifest sets `complete` only when all
+  writers finalized nonempty files. Check per-stream warnings for missing
+  camera frames, lost packets or dropped frames even when complete.
+  A silent guest alone does not cause a warning.
+- During recording, the node refreshes the disk estimate every five seconds.
+  Low space warns the operator. It does not automatically end a take.
+- If multiple guests share a name, automatic config selection waits for a
+  unique match. A routed slot that observed a name collision waits for the
+  original Zoom ID on return. Check `configWarning` before reassigning slots.
 
 ## New state fields (v2)
 

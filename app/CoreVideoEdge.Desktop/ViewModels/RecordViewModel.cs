@@ -211,6 +211,7 @@ public sealed class RecordViewModel : ObservableObject
             if (s is null) return "The Edge node is not running.";
             if (s.Recording) return null;
             if (!s.InMeeting) return "Join a meeting first.";
+            if (s.MovingRooms) return "Wait for the room move to finish.";
             if (s.EngineOn == false) return "Engine is off. Turn it on in Connect.";
             if (s.RawMediaActive != true) return "Zoom raw media is not active yet. The host has to allow this node to record.";
             if (ArmedCount == 0) return "No ISO sources armed. Arm participants in the ISO band on Routing.";

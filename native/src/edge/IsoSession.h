@@ -54,6 +54,8 @@ struct DiskEstimate {
 // Pure: the space rule. Refuse when the volume cannot hold 10 minutes of this
 // load (and never below 2 GB free); warn under 60 minutes.
 DiskEstimate estimateDisk(std::uint64_t freeBytes, size_t sources, const IsoWriterSettings& writer);
+bool allIsosFinalized(const std::vector<IsoSourceHealth>& streams);
+std::string isoMediaWarning(const IsoSourceHealth& stream);
 
 // Pure: "<prefix>-<stamp>" with the prefix made filename-safe.
 std::string sessionFolderName(const std::string& prefix, const std::string& stamp);
@@ -86,7 +88,6 @@ class IsoSession {
   std::int64_t epoch100ns_ = 0;
   std::string startedUtc_;
   std::string stoppedUtc_;
-  std::string startWarning_;
   std::string manifestError_;
   std::vector<std::unique_ptr<IsoSourceRecorder>> recorders_;
   std::vector<std::vector<std::uint32_t>> participantHistory_;

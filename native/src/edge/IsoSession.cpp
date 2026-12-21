@@ -52,16 +52,33 @@ DiskEstimate estimateDisk(std::uint64_t freeBytes, size_t sources, const IsoWrit
   if (freeBytes < hardMinimum) {
     out.refusal = "Not enough disk space: " + gb(freeBytes) + " free. A 10-minute take of " +
                   std::to_string(sources) + " ISO(s) needs about " + gb(hardMinimum) + ".";
-    return out;
   }
   if (out.bytesPerSecond > 0) {
     const auto minutes = freeBytes / out.bytesPerSecond / 60;
     if (minutes < 60) {
-      out.warning = "Disk space for about " + std::to_string(minutes) + " minutes at this load (" + gb(freeBytes) +
-                    " free).";
+      out.warning = "Disk space for " + (minutes == 0 ? std::string("less than a minute") :
+                    "about " + std::to_string(minutes) + (minutes == 1 ? " minute" : " minutes")) +
+                    " at this load (" + gb(freeBytes) + " free).";
     }
   }
   return out;
+}
+
+bool allIsosFinalized(const std::vector<IsoSourceHealth>& streams) {
+  return !streams.empty() && std::all_of(streams.begin(), streams.end(), [](const auto& h) {
+    return h.state == "finalized" && h.bytes > 0;
+  });
+}
+
+std::string isoMediaWarning(const IsoSourceHealth& h) {
+  if (!h.warning.empty()) return h.warning;
+  if (h.state == "finalized" && h.videoFrames == 0) return "No camera frames were recorded.";
+  if (h.videoDropped || h.videoLost || h.audioLostPackets) {
+    return "Media loss: " + std::to_string(h.videoLost) + " video frame(s) lost, " +
+           std::to_string(h.videoDropped) + " dropped by the encoder, " +
+           std::to_string(h.audioLostPackets) + " audio packet(s) lost.";
+  }
+  return {};
 }
 
 std::string sessionFolderName(const std::string& prefix, const std::string& stamp) {
@@ -117,7 +134,6 @@ std::string IsoSession::start(const IsoSessionRequest& request) {
   request_ = request;
   request_.folder = folder;
   sessionDir_ = dir;
-  startWarning_ = disk.warning;
 
   stoppedUtc_.clear();
   recorders_.clear();
@@ -196,8 +212,9 @@ std::string IsoSession::diskWarning() const {
   std::error_code ec;
   const auto space = std::filesystem::space(sessionDir_, ec);
   if (ec) return "Cannot read free space on the record volume: " + ec.message() + ".";
-  if (space.available < kGiB) return "Disk nearly full: " + gb(space.available) + " left on the record volume.";
-  return startWarning_;
+  const auto disk = estimateDisk(space.available, request_.sources.size(), request_.writer);
+  if (!disk.refusal.empty()) return "Disk nearly full. " + disk.warning + " Stop soon to finalize the files.";
+  return disk.warning;
 }
 
 void IsoSession::rebind(int slot, std::uint32_t participantId) {
@@ -244,7 +261,8 @@ void IsoSession::writeManifest(bool final) {
       entry.emplace("bytes", static_cast<double>(h.bytes));
     }
     if (!h.encoder.empty()) entry.emplace("encoder", h.encoder);
-    if (!h.warning.empty()) entry.emplace("warning", h.warning);
+    const auto warning = isoMediaWarning(h);
+    if (!warning.empty()) entry.emplace("warning", warning);
     isos.emplace_back(std::move(entry));
   }
   Json::Object manifest{
@@ -254,7 +272,7 @@ void IsoSession::writeManifest(bool final) {
       {"node", request_.nodeName},
       {"meetingId", request_.meetingId},
       {"startedUtc", startedUtc_},
-      {"complete", final},
+      {"complete", final && allIsosFinalized(healths)},
       {"epoch", Json::Object{
           {"note", "Every file's t=0 is this instant. steady100ns is the Windows QPC-based steady clock of this node; "
                    "startedUtc is the same instant on the wall clock, for aligning takes from several nodes."},

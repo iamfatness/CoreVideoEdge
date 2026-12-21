@@ -19,6 +19,17 @@ Rgb convert(int y, int u, int v) {
 bool near(int a, int b) { return a >= b - 3 && a <= b + 3; }
 }  // namespace
 
+TEST(PreviewPublisher, RateUsesCompleteIntervalsAcrossMissedPollsAndStalls) {
+  corevideo::edge::PreviewRate rate;
+  EXPECT_EQ(rate.observe(0, 1), -1);
+  EXPECT_EQ(rate.observe(900, 54), -1);
+  EXPECT_EQ(rate.observe(1000, 0), -1);
+  EXPECT_EQ(rate.observe(1100, 12), 6000);
+  EXPECT_EQ(rate.observe(2100, 0), 0);
+  EXPECT_EQ(rate.observe(2200, 1), 0);
+  EXPECT_EQ(rate.observe(3200, 30), 3000);
+}
+
 TEST(PreviewPublisher, FullRangeBt709ColoursConvert) {
   const auto white = convert(255, 128, 128);
   EXPECT_TRUE(near(white.r, 255) && near(white.g, 255) && near(white.b, 255));

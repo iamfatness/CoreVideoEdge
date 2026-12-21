@@ -9,7 +9,7 @@
 //
 // Checks, and exits non-zero on any failure:
 //   1. join; nothing is subscribed until asked (no auto-subscribe)
-//   2. the subscription cap holds (default 6) and refuses the next one
+//   2. the subscription cap holds (default 8) and refuses the next one
 //   3. every subscribed source is received at 1920x1080 (fake) / reports its real size (zoom)
 //   4. record -> stop produces <prefix>-<stamp>/ISO-NN-<name>.mp4 + manifest.json
 //   5. ffprobe: each ISO has h264 1920x1080 video AND aac 48 kHz stereo audio,
@@ -18,7 +18,7 @@
 //   7. (fake) the synthetic clap lines up: A/V inside each ISO, and across ISOs
 
 import { spawn, spawnSync } from 'node:child_process';
-import { existsSync, mkdirSync, readFileSync, readdirSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, readFileSync, readdirSync, rmdirSync, statSync, writeFileSync } from 'node:fs';
 import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
@@ -40,6 +40,11 @@ const outDir = resolve(args.out ?? join(root, 'build', 'validate-out'));
 const meeting = args.meeting ?? (fake ? 'https://zoom.us/j/1234567890?pwd=fake' : '');
 const silent = Number(args.silent ?? 0);
 const roomMove = fake && args['room-move'] === 'true';  // fake: a breakout move mid-take and back
+const failManifest = fake && args['fail-manifest'] === 'true';
+const crashNode = fake && args['crash-node'] === 'true';
+if ((args['crash-node'] || args['fail-manifest']) && (!fake || (crashNode && failManifest)))
+  throw new Error('Select one fault per fake-engine run only.');
+if (crashNode && !(seconds >= 10)) throw new Error('Use at least 10 seconds for the crash test.');
 const roomStayMs = 4000;
 const roomMoveAtMs = 6000 + Math.round(seconds * 400);  // after join; lands inside the take
 const feeds = args.feeds ? String(args.feeds) : '';  // ndi | srt: live feeds to Pro, verified by a receiver
@@ -78,6 +83,7 @@ if (fake) {
   env.COREVIDEO_FAKE_ENGINE_PARTICIPANTS = '9';
   env.COREVIDEO_FAKE_NO_CHURN = '1';
   env.COREVIDEO_FAKE_CLAP_MS = '2000';
+  env.COREVIDEO_FAKE_FLASH_FRAMES = String(formatFps ? Math.ceil(fps / formatFps) : 1);
   env.COREVIDEO_FAKE_ENGINE_FPS = String(fps);
   env.COREVIDEO_FAKE_SILENT_PARTICIPANTS = String(silent);
   if (roomMove) {
@@ -160,16 +166,19 @@ function audioClaps(file) {
 // Times (s) of the fake's full-white video frames in an ISO.
 function videoClaps(file) {
   const r = spawnSync('ffmpeg', ['-v', 'error', '-i', file, '-an', '-vf',
-    'scale=192:108,signalstats,metadata=print:key=lavfi.signalstats.YAVG:file=-', '-f', 'null', '-'], {
+    'scale=192:108,signalstats,metadata=print:key=lavfi.signalstats.YLOW:file=-', '-f', 'null', '-'], {
     encoding: 'utf8', maxBuffer: 1 << 28,
   });
+  if (r.status !== 0) throw new Error(`video decode failed for ${file}: ${r.stderr}`);
   const times = [];
   let pts = null;
   for (const line of (r.stdout ?? '').split(/\r?\n/)) {
     const p = line.match(/pts_time:([0-9.]+)/);
     if (p) pts = Number(p[1]);
-    const y = line.match(/YAVG=([0-9.]+)/);
-    if (y && pts !== null && Number(y[1]) > 235) {
+    // The eighth guest's bright gradient can average above 235. A flash
+    // raises even the dark tenth of the image to white (235 or 255).
+    const y = line.match(/YLOW=([0-9.]+)/);
+    if (y && pts !== null && Number(y[1]) >= 230) {
       if (!times.length || pts - times[times.length - 1] > 0.5) times.push(pts);
     }
   }
@@ -266,6 +275,8 @@ async function main() {
     const off = await send('engine', { on: false });
     check(off.ok && (await waitFor((s) => s.rawMedia?.active === false && s.engineOn === false, 10000, 'raw media off')),
       'Engine Off: raw media released');
+    const refused = await send('record-start');
+    check(!refused.ok && /raw media/i.test(refused.error), 'Engine Off: recording refused before opening files');
     await sleep(3500);
     check(state.participants.filter((p) => pickIds.has(p.id)).every((p) => !p.received?.receiving),
       'Engine Off: no routed source is being received');
@@ -300,9 +311,37 @@ async function main() {
     check(state.participants?.filter((p) => pickIds.has(p.id)).every((p) => p.slot && p.received?.receiving),
       'after the move: every routed guest is back in their slot and received again');
   }
-  const stop = await send('record-stop');
   const takeSeconds = (Date.now() - takeStarted) / 1000;
-  check(stop.ok, `record-stop${stop.ok ? '' : ': ' + stop.error}`);
+  if (crashNode) {
+    // Interrupt only the synthetic node we spawned. Never touch other running instances.
+    const rec = state.recording;
+    if (!check(rec?.active && rec.streams.length === picks.length, 'all test streams active at interruption')) return;
+    if (!check(child.kill(), 'interrupted the fake recording node')) return;
+    if (!(await waitFor(() => child.exitCode !== null || child.signalCode !== null, 10000, 'node exited'))) return;
+    const manifest = JSON.parse(readFileSync(join(rec.sessionDir, 'manifest.json'), 'utf8'));
+    check(manifest.complete === false, 'interrupted take remains marked incomplete');
+    for (const stream of rec.streams) {
+      const probe = ffprobe(stream.path);
+      const durations = ['video', 'audio'].map(type => Number(probe?.streams.find(s => s.codec_type === type)?.duration));
+      const recovered = Math.min(...durations);
+      check(recovered >= takeSeconds - 3, `${stream.name}: recovered ${recovered.toFixed(2)} s of both tracks after ${takeSeconds.toFixed(2)} s`);
+      const decode = spawnSync('ffmpeg', ['-v', 'error', '-xerror', '-i', stream.path, '-map', '0:v:0', '-map', '0:a:0', '-f', 'null', '-']);
+      check(decode.status === 0, `${stream.name}: interrupted file decodes without errors`);
+    }
+    return;
+  }
+  // Simulate an unwritable final manifest without filling the recording volume.
+  // Only touch the fake take's temporary path and remove our empty directory.
+  let stop;
+  if (failManifest) {
+    const temp = join(state.recording.sessionDir, 'manifest.json.tmp');
+    mkdirSync(temp);
+    try { stop = await send('record-stop'); } finally { rmdirSync(temp); }
+    check(!stop.ok && /manifest\.json/.test(stop.error), 'record-stop reports the failed manifest write');
+  } else {
+    stop = await send('record-stop');
+    check(stop.ok, `record-stop${stop.ok ? '' : ': ' + stop.error}`);
+  }
   await waitFor((s) => s.recording && !s.recording.active && s.recording.streams.length === picks.length &&
     s.recording.streams.every((x) => x.state === 'finalized' || x.state === 'failed'), 30000, 'every ISO finalized');
 
@@ -311,6 +350,7 @@ async function main() {
   for (const s of health) {
     check(s.state === 'finalized' && !s.warning, `${s.name}: finalized (${s.encoder ?? 'encoder unknown'} encoder)${s.warning ? ' - ' + s.warning : ''}`);
     check(s.videoLost === 0, `${s.name}: no ISO arrival lost (lost=${s.videoLost})`);
+    check(s.audioLostPackets === 0, `${s.name}: no audio packets lost (lost=${s.audioLostPackets})`);
     // Live 2026-11-09: an unbounded encoder backlog took the machine to 50 GB.
     check(s.videoDropped === 0 && s.encoderBacklogPeak <= 30,
       `${s.name}: encoder kept up (backlog peak ${s.encoderBacklogPeak} samples, ${s.videoDropped} dropped)`);
@@ -341,7 +381,16 @@ async function main() {
   check(!files.includes('Program.mp4'), 'no Program.mp4 (Edge has no program)');
   check(files.includes('manifest.json'), 'manifest.json present');
   const manifest = JSON.parse(readFileSync(join(dir, 'manifest.json'), 'utf8'));
-  check(manifest.complete === true && manifest.isos.length === picks.length, `manifest complete with ${manifest.isos.length} ISO entries`);
+  if (failManifest) {
+    check(manifest.complete === false && /manifest\.json/.test(rec.warning), 'original incomplete manifest and operator warning preserved');
+  } else {
+    check(manifest.complete === true && manifest.isos.length === picks.length, `manifest complete with ${manifest.isos.length} ISO entries`);
+    for (const f of isoFiles) {
+      const iso = manifest.isos.find((s) => s.file === f);
+      check(iso?.state === 'finalized' && iso.bytes === statSync(join(dir, f)).size && !iso.warning,
+        `${f}: manifest confirms finalization, actual file size and no warnings`);
+    }
+  }
 
   const durations = [];
   for (const f of isoFiles) {

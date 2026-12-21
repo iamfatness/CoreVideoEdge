@@ -341,6 +341,8 @@ std::string EdgeController::cmdIso(const Json& c) {
 std::string EdgeController::cmdRecordStart() {
   if (session_.active()) return "Already recording.";
   if (phase_ != Phase::InMeeting) return "Join a meeting before recording.";
+  if (!engineOn_ || !rawMediaActive_.value_or(false) || movingRooms_)
+    return "Wait for Zoom raw media to be active in this room before recording.";
   IsoSessionRequest request;
   request.folder = recordFolder_;
   request.prefix = filePrefix_;
@@ -377,6 +379,8 @@ std::string EdgeController::cmdRecordStart() {
 std::string EdgeController::cmdRecordStop() {
   if (!session_.active()) return "Not recording.";
   stopTake({});
+  if (!diskWarning_.empty()) return diskWarning_;
+  if (!allIsosFinalized(lastTakeHealth_)) return "Recording stopped. Some ISO files did not finalize. Check Record.";
   return {};
 }
 
@@ -903,9 +907,7 @@ Json EdgeController::buildState() const {
     if (h.msSinceVideo >= 0) row.emplace("msSinceVideo", static_cast<double>(h.msSinceVideo));
     if (h.msSinceAudio >= 0) row.emplace("msSinceAudio", static_cast<double>(h.msSinceAudio));
     if (h.bytes > 0) row.emplace("bytes", static_cast<double>(h.bytes));
-    std::string streamWarning = h.warning;
-    if (streamWarning.empty() && h.videoDropped > 0)
-      streamWarning = "Encoder fell behind: " + std::to_string(h.videoDropped) + " frame(s) dropped.";
+    std::string streamWarning = isoMediaWarning(h);
     if (streamWarning.empty() && active && h.state == "recording") {
       if (h.msSinceVideo < 0 && (steadyNow100ns() - session_.epoch100ns()) > 50'000'000)
         streamWarning = "No video received yet.";

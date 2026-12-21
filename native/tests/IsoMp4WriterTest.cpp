@@ -218,7 +218,7 @@ TEST(IsoMp4Writer, ConstantThirtyFromAnIrregularSourceIsOnTheGrid) {
   // The 1 s stall is filled either as stall repeats or, if the encoder was
   // briefly backed up, by the final grid fill: either way the grid is complete.
   EXPECT_EQ(writer.videoFrames() + writer.cadenceRepeats() + writer.heldRepeats() + writer.prerollFrames(), std::int64_t{120});
-  // 4 s at 30 fps = 120 samples (+-1 at the edges), all of them on the grid.
+  // The file must contain exactly the same 120 samples as the writer counted.
   const auto out = run("ffprobe -v error -select_streams v -count_packets -show_entries stream=nb_read_packets,r_frame_rate,avg_frame_rate "
                        "-of compact \"" + path.string() + "\" 2>&1");
   if (out.find("not recognized") != std::string::npos || out.empty()) return;
@@ -226,7 +226,7 @@ TEST(IsoMp4Writer, ConstantThirtyFromAnIrregularSourceIsOnTheGrid) {
   const auto at = out.find("nb_read_packets=");
   ASSERT_TRUE(at != std::string::npos);
   const int packets = std::atoi(out.c_str() + at + 16);
-  EXPECT_TRUE(packets >= 119 && packets <= 121);
+  EXPECT_EQ(packets, 120);
   EXPECT_TRUE(out.find("avg_frame_rate=30/1") != std::string::npos || out.find("r_frame_rate=30/1") != std::string::npos);
 }
 
