@@ -61,6 +61,7 @@
 #endif
 
 #include "engine-ipc.h"
+#include "audio-arrival.h"
 #include "iso-video-ring.h"
 #include "iso-video-demand.h"
 #include "engine-writer.h"  // EngineIpc::init / EngineIpc::write (thread-safe)
@@ -586,7 +587,7 @@ static void produce_audio_locked(const std::string& uuid, AudioToneTarget& targe
         std::atomic_thread_fence(std::memory_order_release);
         slot->sample_rate = 48000;
         slot->channels = 1;
-        slot->reserved = 0;
+        slot->reserved = edge_audio::stampNow();
         slot->byte_len = 480 * sizeof(int16_t);
         auto* pcm = reinterpret_cast<int16_t*>(slotBase + sizeof(ShmAudioRingSlot));
         for (int i = 0; i < 480; ++i) {

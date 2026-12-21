@@ -1,4 +1,5 @@
 #include "engine-audio.h"
+#include "audio-arrival.h"
 #include "engine-writer.h"
 #if __has_include(<rawdata/zoom_rawdata_api.h>)
 #include <rawdata/zoom_rawdata_api.h>
@@ -166,6 +167,7 @@ void EngineAudio::output_audio_frame(AudioTarget &target,
                                      AudioRawData *data,
                                      const char *stage)
 {
+    const auto arrival = edge_audio::stampNow();
     const uint32_t byte_len = data->GetBufferLen();
     if (byte_len == 0) return;
 
@@ -190,7 +192,7 @@ void EngineAudio::output_audio_frame(AudioTarget &target,
     std::atomic_thread_fence(std::memory_order_release);
     slot->sample_rate = static_cast<uint32_t>(data->GetSampleRate());
     slot->channels    = static_cast<uint16_t>(data->GetChannelNum());
-    slot->reserved    = 0;
+    slot->reserved    = arrival;
     slot->byte_len    = copyLen;
     std::memcpy(slotBase + sizeof(ShmAudioRingSlot), data->GetBuffer(), copyLen);
     std::atomic_thread_fence(std::memory_order_release);

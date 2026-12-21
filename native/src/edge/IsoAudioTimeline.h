@@ -12,7 +12,7 @@
 // RecordingPtsClock::isoAudioAdvance).
 //
 // Two differences from Pro's isoAudioAdvance, both against drift:
-//  1. A batch read at time `now` ENDS at `now`, so its start is
+//  1. A batch ENDS at its latest producer arrival or legacy read time, so its start is
 //     now - batchFrames. Anchoring the start to `now` instead (Pro) turns every
 //     late poll into inserted silence that is never taken back, so a guest who
 //     talks continuously drifts later by the sum of poll jitter.
@@ -42,9 +42,10 @@ class IsoAudioTimeline {
     std::int64_t startFrame = 0;     // where the real batch begins
   };
 
-  // `nowSinceEpoch100ns`: when the batch was read. `batchFrames`: sample
-  // frames (per channel) in the batch. Returns what to write.
-  Placement place(std::int64_t nowSinceEpoch100ns, std::int64_t batchFrames) {
+  // `nowSinceEpoch100ns`: batch endpoint estimate. `batchFrames`: sample
+  // frames per channel. A producer stamp can align the first batch even
+  // when it starts inside the ordinary within-word jitter allowance.
+  Placement place(std::int64_t nowSinceEpoch100ns, std::int64_t batchFrames, bool stamped = false) {
     if (batchFrames < 0) batchFrames = 0;
     if (nowSinceEpoch100ns < 0) nowSinceEpoch100ns = 0;
     const std::int64_t nowFrame = nowSinceEpoch100ns / 10'000'000 * rate_ +
@@ -52,7 +53,9 @@ class IsoAudioTimeline {
     std::int64_t expectedStart = nowFrame - batchFrames;
     if (expectedStart < 0) expectedStart = 0;
     Placement out;
-    if (expectedStart - written_ > toleranceFrames_) out.silenceFrames = expectedStart - written_;
+    const auto tolerance = stamped && first_ ? 0 : toleranceFrames_;
+    if (expectedStart - written_ > tolerance) out.silenceFrames = expectedStart - written_;
+    if (batchFrames > 0) first_ = false;
     out.startFrame = written_ + out.silenceFrames;
     written_ = out.startFrame + batchFrames;
     return out;
@@ -88,6 +91,7 @@ class IsoAudioTimeline {
   [[nodiscard]] int sampleRate() const { return rate_; }
 
  private:
+  bool first_ = true;
   int rate_;
   std::int64_t toleranceFrames_;
   std::int64_t written_ = 0;

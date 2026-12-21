@@ -170,6 +170,7 @@ struct ZoomEnginePcmAudioChunk {
   int sampleRate = 0;
   int channels = 0;
   std::vector<float> pcm;
+  std::uint16_t arrivalStamp = 0;
 };
 
 std::optional<ZoomEnginePcmAudioChunk> readZoomEnginePcmAudioSnapshot(

@@ -25,6 +25,9 @@ file in the same change as any substantive work.
   as queued until journaled. Keep take-report.json private. A hash match alone
   cannot qualify a backup recorder.
 
+- ISO timeline tests must cover both legacy and producer-stamped audio.
+  Preserve the shared memory layout and first-packet anchor. Rerun the
+  constant-rate room move after changing the engine or writer clock.
 - Schedule ordinary synthetic room moves between claps. Use --room-move
   --room-move-at-ms 15985 to stress the cut itself. Keep split pairs
   reported as failures and compare the fake fixture log with the gap times.

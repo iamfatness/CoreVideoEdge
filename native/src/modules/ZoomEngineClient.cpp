@@ -576,6 +576,7 @@ std::size_t readZoomEnginePcmAudioRing(const void* sharedMemory, std::size_t sha
     }
     ZoomEnginePcmAudioChunk chunk;
     chunk.sequence = expected;
+    chunk.arrivalStamp = before.reserved;
     chunk.sampleRate = static_cast<int>(before.sample_rate);
     chunk.channels = static_cast<int>(before.channels);
     const std::size_t sampleValues = before.byte_len / sizeof(std::int16_t);

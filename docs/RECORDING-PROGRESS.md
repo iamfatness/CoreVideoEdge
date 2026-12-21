@@ -236,6 +236,12 @@ The 25 s room case **failed** at the 16,000 ms trigger. All three flashes about 
 
 The routine fixture now triggers between two-second marks. The instrumented 17,000 ms case passed all ten pairs with 21.1 ms worst skew and 1.4 ms camera spread. Keep an explicit --room-move-at-ms option for diagnostic cuts, preserve per-track observations and retain pending and not-started counts at each room boundary. Review the private fixture log if counts are unavailable. Never wait to release real room media to finish a test pulse.
 
+### Cross-writer audio placement
+
+The [hosted room test at 6f25ea7](https://github.com/iamfatness/CoreVideoEdge/actions/runs/50885310906) failed with maximum A/V skew of 53.8 ms on S1. Both 720p30 software files contained ten complete pairs. The camera timestamps matched but the S1 audio markers were 50 ms later than S2 at each of the first six marks. After rebind the difference was about 1.5 ms. Neither move interrupted a burst. The other checks after this step did not run.
+
+Polling time alone cannot distinguish delayed drains from silence. Stamp the PCM slot at the producer and use the latest accepted packet in the batch to anchor its endpoint. Preserve the ordinary jitter allowance inside speech and use the exact first placement for stamped audio. Old and unusable stamps retain the existing fallback. The local SDK build passed 155 native and 212 managed tests. Tests exercise two consumers polling 50 ms apart across wrap, absent and stale stamps, unchanged slot size and actual ring reads. The mechanism is consistent with the observed error, but the original run had no producer timestamps. Recheck hosted and live A/V.
+
 ## 10 · Handoff
 
 - Hosted Windows and CodeQL passed at f18c086. A local SDK build passed 147 native and 206 managed tests. Copy fixtures verify a known SHA-256 value, an identical existing file, corrupt data, a hard link, cancellation and a different existing report.

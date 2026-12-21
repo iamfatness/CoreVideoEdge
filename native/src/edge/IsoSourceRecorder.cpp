@@ -12,6 +12,7 @@
 #include "modules/ZoomEngineClient.h"
 
 #include "engine-ipc.h"
+#include "audio-arrival.h"
 #include "iso-video-ring.h"
 
 #include <mfapi.h>
@@ -245,6 +246,7 @@ void IsoSourceRecorder::run() {
       lostAudio += static_cast<std::int64_t>(
           modules::readZoomEnginePcmAudioRing(audioRing.ptr, audioRing.size, audioNext, chunks));
       std::int64_t frames = 0;
+      std::uint16_t stamp = 0;
       stereo.clear();
       for (const auto& chunk : chunks) {
         if (chunk.sampleRate != config_.writer.audioSampleRate || chunk.channels < 1 || chunk.channels > 2) {
@@ -263,10 +265,14 @@ void IsoSourceRecorder::run() {
           stereo.push_back(r);
         }
         frames += n;
+        stamp = chunk.arrivalStamp;
       }
       if (frames > 0 && bound == currentBinding()) {
         lastAudio100ns = now;
-        const auto placement = timeline.place(now - epoch, frames);
+        // A long video write or a late poll must not shift this stem.
+        // Old engines leave the stamp zero. Keep their read-time fallback.
+        const auto arrival = edge_audio::recentEnd100ns(stamp, steadyNow100ns());
+        const auto placement = timeline.place(arrival.value_or(now) - epoch, frames, arrival.has_value());
         const auto audioStart = steadyNow100ns();
         if (!failed && placement.silenceFrames > 0 && !writer.writeSilence(placement.silenceFrames, error)) {
           failed = true;
