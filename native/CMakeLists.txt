@@ -151,6 +151,7 @@ add_executable(corevideo-edge-tests
   tests/CommsCoreTest.cpp
   tests/CommsRelayTest.cpp
   tests/MicGuardTest.cpp
+  tests/MiniaudioTest.cpp
   # ZComms' own tests for the ported pieces (tests/comms/test_util.h maps
   # their ZC_CHECK onto this harness).
   tests/comms/ZCommsPortedTest.cpp
@@ -167,5 +168,5 @@ add_executable(corevideo-edge-tests
   tests/comms/test_signal_gate.cpp
 )
 target_include_directories(corevideo-edge-tests PRIVATE src tests)
-target_link_libraries(corevideo-edge-tests PRIVATE edge_core edge_comms_core)
+target_link_libraries(corevideo-edge-tests PRIVATE edge_core edge_comms_audio)
 add_test(NAME corevideo-edge-tests COMMAND corevideo-edge-tests)
