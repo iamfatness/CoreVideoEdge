@@ -6,11 +6,18 @@ import { setTimeout as delay } from 'node:timers/promises';
 import { Control, runTool } from './lib/validator-control.mjs';
 
 const [point, seconds = '10'] = process.argv.slice(2);
-if (!['open', 'video', 'audio', 'finalize', 'disk', 'pipe', 'sink', 'baseline'].includes(point)
+if (!['open', 'video', 'audio', 'finalize', 'disk', 'pipe', 'sink', 'hardware', 'baseline'].includes(point)
     || !['10', '65'].includes(seconds)) throw Error('Expected stall stage and 10 or 65 seconds');
 const isolated = process.argv.includes('--isolated');
 const cancel = process.argv.includes('--cancel-open');
 const eof = process.argv.includes('--eof');
+const continueCapture = process.argv.includes('--continue');
+const count = Number(process.argv.find(a => a.startsWith('--sources='))?.split('=')[1]
+    ?? (point === 'baseline' ? 8 : 3));
+if (![2, 3, 8].includes(count)) throw Error('Expected --sources=2, 3 or 8');
+if (continueCapture && (!isolated || !['video', 'audio'].includes(point) || seconds !== '65'))
+  throw Error('Use --continue with the isolated 65 second write stall');
+if (point === 'hardware' && !isolated) throw Error('Hardware refusal requires --isolated');
 if (eof && point !== 'finalize') throw Error('Use --eof with the finalize fault');
 if (cancel && point !== 'open') throw Error('Use --cancel-open with the open fault');
 const root = resolve(isolated ? 'build/isolated-lab' : 'build/stall-lab');
@@ -26,7 +33,7 @@ if (seconds === '65') env.EDGE_LAB_LONG = '1';
 else delete env.EDGE_LAB_LONG;
 const start = performance.now();
 const ms = () => Math.round(performance.now() - start);
-const trace = { isolated, cancel, eof, progress: [], phases: [], point, seconds: Number(seconds), events: [], commands: [], samples: [], privateBytes: [], files: [] };
+const trace = { isolated, cancel, eof, count, continueCapture, progress: [], phases: [], point, seconds: Number(seconds), events: [], commands: [], samples: [], privateBytes: [], files: [] };
 const save = () => writeFileSync(join(dir, 'trace.json'), JSON.stringify(trace, null, 2));
 const child = spawn(exe, ['--fake', '--config', config], { windowsHide: true, env });
 const closed = new Promise(res => child.once('close', res));
@@ -51,7 +58,7 @@ child.stderr.on('data', data => {
   const lines = (pending + data).split('\n');
   pending = lines.pop().slice(-4096);
   for (const line of lines) {
-    const event = line.match(/\[(lab|iso-diag)\] (.*)/);
+    const event = line.match(/\[(lab|iso-diag|iso-worker)\] (.*)/);
     if (event) trace.events.push({ ms: ms(), text: event[2].trim() });
   }
 });
@@ -81,7 +88,7 @@ async function until(test, label, limit = 15000) {
     await control.sleep(50);
   }
 }
-const count = point === 'baseline' ? 8 : 3;
+
 try {
   await until(() => state?.phase === 'idle', 'idle');
   await send('join', { meeting: 'https://zoom.us/j/1234567890?pwd=fake' });
@@ -95,9 +102,12 @@ try {
   await Promise.all([begin, control.sleep(500).then(async () => {
     await send('state');
     if (!cancel) return;
-    const duplicate = await control.send('record-start');
-    if (duplicate.ok) throw Error('Duplicate start accepted');
-    await Promise.all([send('record-stop', {}, true), send('record-stop', {}, true), send('state')]);
+    await until(() => trace.events.some(e => e.text.startsWith('begin open')), 'blocked open');
+    const wrong = await control.send('record-stop', { expectedTakeId: 'other-take' });
+    if (wrong.ok) throw Error('Stale stop accepted');
+    const expectedTakeId = state.recording.takeId;
+    await Promise.all([send('record-start', {}, true), send('record-stop', { expectedTakeId }, true),
+      send('record-stop', { expectedTakeId }, true), send('state')]);
   })]);
   if (refused) {
     await send('state');
@@ -105,7 +115,17 @@ try {
       throw Error('Unexpected partial start');
   } else {
     await until(() => state?.recording?.active && state.recording.streams.length === count, 'recording');
-    await control.sleep(point === 'baseline' ? Number(seconds) * 1000 : 3500);
+    if (continueCapture) {
+      const slot = () => state.recording.streams.find(s => s.slot === 2);
+      await until(() => slot()?.writerHeartbeatMs >= 5000 && slot()?.warning, 'writer warning', 12000);
+      await until(() => slot()?.state === 'failed', 'watchdog', 30000);
+      const healthy = () => state.recording.streams.filter(s => s.slot !== 2);
+      const before = healthy().map(s => s.videoFrames);
+      await control.sleep(2500);
+      if (!state.recording.active || healthy().some((s, i) => s.videoFrames <= before[i] || s.state !== 'recording'))
+        throw Error('Healthy writers stopped advancing');
+      trace.siblingsAdvanced = true;
+    } else await control.sleep(point === 'baseline' ? Number(seconds) * 1000 : 3500);
     await send('state');
     if (eof) {
       control.expectExit();
@@ -153,18 +173,26 @@ try {
   if (trace.phases.length && trace.commands.some(c => c.cmd === 'state' && c.duration > 1000))
     throw Error('State reply exceeded one second');
   if (cancel && (trace.phases.some(p => p.phase === 'recording') || trace.phases.at(-1)?.phase !== 'incomplete' ||
-      trace.commands.filter(c => c.cmd === 'record-stop' && !c.ok).length !== 2))
+      trace.commands.filter(c => c.cmd === 'record-stop' && !c.ok).length !== 2 ||
+      trace.commands.filter(c => c.cmd === 'record-start' && !c.ok).length !== 2))
     throw Error('Cancelled start produced an inconsistent outcome');
   if (point === 'pipe' && trace.phases.length && trace.files.some(f => f.video > 5))
     throw Error('Unread output delayed the media stop');
   if ((point === 'finalize' || point === 'sink') && trace.phases.length &&
-      !trace.progress.some(p => p.closed === 2 && p.warning))
-    throw Error('No delayed-writer warning with two healthy siblings closed');
+      !trace.progress.some(p => p.closed === count - 1 && p.warning))
+    throw Error('No delayed-writer warning with all healthy siblings closed');
   if (trace.phases.length && point !== 'pipe') {
     const ack = trace.phases.find(p => p.phase === 'stopping');
     if (!ack || (stop && (ack.ms < stop.sent || ack.ms - stop.sent > 1000)))
       throw Error('Missing or late stop acknowledgment');
   }
+  if (point === 'hardware' && trace.files.find(f => f.slot === 2)?.encoder !== 'software')
+    throw Error('Missing software fallback');
+  if (!refused && !eof && !timedOut && isolated && !stop.ok)
+    throw Error('Unexpected stop failure');
+  if (isolated && trace.files.some(f => (!timedOut || f.slot !== 2) &&
+      (!f.decodes || f.videoDropped || f.videoLost || f.audioLostPackets)))
+    throw Error('Unexpected decoding failure or media loss in healthy files');
   trace.complete = true;
 } finally {
   clearTimeout(watchdog);

@@ -105,6 +105,11 @@ Not in the package: the NDI runtime (NDI feeds; install NDI 6 Runtime/Tools)
 and FFmpeg (SRT feeds; on `PATH` or `COREVIDEO_FFMPEG_DIR`). Uninstalling keeps
 settings and sign-in (`%LOCALAPPDATA%\CoreVideoEdge`) and recordings.
 
+Windows recording requires `corevideo-edge-iso.exe` beside the node. Each
+armed slot uses a supervised helper. Keep binaries from the same build
+together. See [recording qualification](docs/RECORDING-PROGRESS.md) for
+the measured memory cost and outstanding checks.
+
 ## Prove it end to end (no meeting, no desktop)
 
 `validate-edge-iso.mjs` drives `corevideo-edge.exe` only through its control

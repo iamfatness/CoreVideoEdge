@@ -52,7 +52,11 @@ public sealed record EdgeIsoStream(
     long? CadenceRepeats = null,     // v2: constant-rate formats only
     long? CadenceSkipped = null,     // v2
     long? MsSinceAudio = null,
-    long? Bytes = null);             // present once the file is finalized
+    long? Bytes = null,             // present once the file is finalized
+    long? WriterHeartbeatMs = null,
+    long? ObservedBytes = null,
+    long? MsSinceGrowth = null,
+    bool ProbeFailed = false);
 
 public sealed record EdgeRecordFormat(int Width, int Height, int Fps);
 
@@ -223,7 +227,8 @@ public sealed record EdgeState
                     LN(x, "msSinceVideo"), SN(x, "warning"),
                     LN(x, "participantId") is long pid ? (uint)pid : null,
                     LN(x, "videoDropped"), LN(x, "heldRepeats"), LN(x, "encoderBacklogPeak"),
-                    LN(x, "cadenceRepeats"), LN(x, "cadenceSkipped"), LN(x, "msSinceAudio"), LN(x, "bytes"))).ToList();
+                    LN(x, "cadenceRepeats"), LN(x, "cadenceSkipped"), LN(x, "msSinceAudio"), LN(x, "bytes"),
+                    LN(x, "writerHeartbeatMs"), LN(x, "observedBytes"), LN(x, "msSinceGrowth"), B(x, "probeFailed"))).ToList();
             }
         }
 

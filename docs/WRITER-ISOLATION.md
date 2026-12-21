@@ -1,6 +1,6 @@
 # Writer isolation experiment
 
-**Decision for implementation** · Use a supervised process per armed ISO. Keep session coordination, output and storage operations asynchronous. Recheck overhead and all fault deadlines after integration. This prototype is restricted to the SDK-free lab.
+**Decision for implementation** · Use a supervised process per armed ISO. Keep session coordination, output and storage operations asynchronous. Recheck overhead and all fault deadlines after integration. The experiment below used the SDK-free lab. The standard Windows node now uses the same process boundary without the fault controls.
 
 ## Reproduce on Windows x64
 

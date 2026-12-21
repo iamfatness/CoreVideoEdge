@@ -110,7 +110,15 @@ void IsoSourceRecorder::run() {
 #ifdef EDGE_STALL_LAB
   lab::block("open", config_.slot);
 #endif
-  bool opened = scope.com && scope.mf && writer.open(config_.path, config_.writer, error);
+  bool opened = scope.com && scope.mf;
+#ifdef EDGE_STALL_LAB
+  if (config_.slot == 2 && lab::selected("hardware")) {
+    opened = false;
+    if (lab::injected) *lab::injected = 1;
+    error = "test hardware refusal";
+  }
+#endif
+  if (opened) opened = writer.open(config_.path, config_.writer, error);
   if (!scope.com || !scope.mf) error = "Media Foundation is not available on this machine";
   if (!opened && config_.writer.hardwareEncode && scope.mf) {
     // A GPU with no free encoder session (consumer cards cap them) or no H.264
@@ -165,6 +173,7 @@ void IsoSourceRecorder::run() {
   std::int64_t realAudio = 0, silenceAudio = 0, lostVideo = 0, lostAudio = 0;
   std::uint32_t lastW = 0, lastH = 0;
   bool warnedFormat = false;
+  std::int64_t maxRead = 0, maxConform = 0, maxVideoWrite = 0, maxAudioWrite = 0;
 
   // Per-5 s diagnostics (live 2026-11-09: ~6 frames/s lost on 5 of 6 ISOs,
   // cause unknown). Where the recorder thread's time goes, and whether loss is
@@ -190,7 +199,9 @@ void IsoSourceRecorder::run() {
       lostVideo += static_cast<std::int64_t>(modules::readZoomEngineIsoVideoRing(
           videoRing.ptr, videoRing.size, config_.isoRingEpoch, videoNext, config_.slotUuid,
           participantId_.load(), false, arrivals, &evidence));
-      stats.read100ns += steadyNow100ns() - readStart;
+      const auto readTime = steadyNow100ns() - readStart;
+      stats.read100ns += readTime;
+      maxRead = std::max(maxRead, readTime);
       stats.overwritten += static_cast<std::int64_t>(evidence.overwritten);
       stats.arrivals += static_cast<std::int64_t>(arrivals.size());
       for (auto& arrival : arrivals) {
@@ -208,11 +219,14 @@ void IsoSourceRecorder::run() {
                     config_.writer.width, config_.writer.height, nv12);
         const auto writeStart = steadyNow100ns();
         stats.conform100ns += writeStart - conformStart;
+        maxConform = std::max(maxConform, writeStart - conformStart);
 #ifdef EDGE_STALL_LAB
         if (pts >= 20'000'000) lab::block("video", config_.slot);
 #endif
         const bool wrote = writer.writeVideo(nv12.data(), pts, error);
-        stats.write100ns += steadyNow100ns() - writeStart;
+        const auto writeTime = steadyNow100ns() - writeStart;
+        stats.write100ns += writeTime;
+        maxVideoWrite = std::max(maxVideoWrite, writeTime);
         if (!wrote) {
           failed = true;
           setWarning("ISO writer stopped writing video: " + error);
@@ -247,6 +261,7 @@ void IsoSourceRecorder::run() {
       if (frames > 0) {
         lastAudio100ns = now;
         const auto placement = timeline.place(now - epoch, frames);
+        const auto audioStart = steadyNow100ns();
         if (!failed && placement.silenceFrames > 0 && !writer.writeSilence(placement.silenceFrames, error)) {
           failed = true;
           setWarning("ISO writer stopped writing audio: " + error);
@@ -260,6 +275,7 @@ void IsoSourceRecorder::run() {
         }
         silenceAudio += placement.silenceFrames;
         realAudio += frames;
+        maxAudioWrite = std::max(maxAudioWrite, steadyNow100ns() - audioStart);
       }
     }
     // ---- keep both tracks moving (the muxer holds one while the other waits)
@@ -284,14 +300,8 @@ void IsoSourceRecorder::run() {
     }
     const auto end = steadyNow100ns();
     stats.worstDrain100ns = std::max(stats.worstDrain100ns, end - now);
-#ifdef EDGE_STALL_LAB
     if (config_.progress) *config_.progress = end;
-    {
-      std::lock_guard lock(healthMutex_);
-      health_.worstDrain100ns = std::max(health_.worstDrain100ns, end - now);
-      health_.worstGap100ns = std::max(health_.worstGap100ns, stats.worstGap100ns);
-    }
-#endif
+    const auto gap = stats.worstGap100ns;
     lastDrainEnd = end;
     if (end - windowStart >= 50'000'000) {
       const auto ms = [](std::int64_t t) { return static_cast<double>(t) / 10'000.0; };
@@ -308,6 +318,12 @@ void IsoSourceRecorder::run() {
       windowStart = end;
     }
     std::lock_guard<std::mutex> lock(healthMutex_);
+    health_.worstDrain100ns = std::max(health_.worstDrain100ns, end - now);
+    health_.worstGap100ns = std::max(health_.worstGap100ns, gap);
+    health_.worstRead100ns = maxRead;
+    health_.worstConform100ns = maxConform;
+    health_.worstVideoWrite100ns = maxVideoWrite;
+    health_.worstAudioWrite100ns = maxAudioWrite;
     health_.videoFrames = writer.videoFrames();
     health_.prerollFrames = writer.prerollFrames();
     health_.heldRepeats = writer.heldRepeats();
@@ -349,6 +365,7 @@ void IsoSourceRecorder::run() {
     if (health_.state != "failed") health_.state = "finalizing";
   }
   const auto stopPts = stopAt100ns_.load() - epoch;
+  const auto finalizeStart = steadyNow100ns();
   std::string finalizeError;
 #ifdef EDGE_STALL_LAB
   lab::block("finalize", config_.slot);
@@ -369,6 +386,7 @@ void IsoSourceRecorder::run() {
     health_.cadenceRepeats = writer.cadenceRepeats();
     health_.cadenceSkipped = writer.cadenceSkipped();
   health_.silenceSamples = writer.audioSamplesWritten() - realAudio;
+  health_.finalize100ns = steadyNow100ns() - finalizeStart;
   health_.bytes = writer.bytesOnDisk();
   if (!finalized) {
     health_.state = "failed";

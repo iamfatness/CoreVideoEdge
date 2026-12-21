@@ -8,8 +8,8 @@
 |---|---|
 | 01 · CI and security | Hosted and local evidence below. Verify coverage and recheck all alerts after integration. |
 | 02 · Writer stalls | [Stall results and isolation prototype](WRITER-ISOLATION.md). The blocked controller still fails R1. |
-| 03 · Coordinator | Controller and desktop integrated. See local results below. Production helper and deadline tests remain open. |
-| 04 · Containment | Pending worker isolation, progress, deadline and full-cap evidence. |
+| 03 · Coordinator | Controller and desktop integrated. See local results below. Recheck duplicate-start sharing and emergency exit. |
+| 04 · Containment | Windows writer jobs, release checks and progress implemented. See the matrix below. Whole-volume and relay stalls remain open. |
 | 05 · Journal | Pending exclusive ownership, flush, interruption and offline volume tests. |
 | 06 · Recovery | Pending source preservation, decode, discovery and repeat recovery checks. |
 | 07 · Identity and Comms | Pending rebind tests and live recipient and room checks. |
@@ -78,3 +78,11 @@ All 29 findings on `main` at `2193395` were open at review. Each row maps the or
 - The asynchronous session passed all five synthetic checks before the stdout change. Eight 1080p30 sources with three silent had 25.8 ms worst skew, 1.7 ms first-clap spread and 21 ms end spread. Recheck the integrated node after worker changes.
 - A temporary managed driver using the actual client DLL recorded one synthetic ISO with the prior SDK-free client and new node, new client and prior node, and new client and new node. The last case closed during capture. All three returned finalized status and decoded both tracks. The prior binaries were built from the working tree for `f831933`. This exercises protocol compatibility only. Live operator and accessibility checks remain open.
 - The lab cancelled opening and joined duplicate stops. A real Finalize with a delayed downstream write returned a failed stop around 30 s while state continued to answer within 1 s. An unread 10 s stdout pipe left file durations near the intended 3.5 s. A 10 s volume probe did not delay a state reply. These lab checks use the helper prototype. Production deadline qualification remains open.
+
+## 04 � Isolated writers
+
+The standard Windows build uses a private job and fixed-size, versioned unnamed mapping per slot. Each helper inherits only its mapping and an allowlist of environment settings. Opening runs concurrently under a shared start barrier. Recovery and handoff must treat file size as an observation only. Packaging requires the helper and rejects lab binaries.
+
+The first production-path synthetic comparison passed 720p30 smoke, eight 1080p30 sources with three silent (30.1 ms worst skew, 2.2 ms first-clap spread, zero end spread), a 16 s interruption (three decodable 15.42 s files), room move and failed-manifest cases. This predates the growth probe and duplicate-request refinements. Current local build passes 129 native and 198 managed tests.
+
+Run `node scripts/stall-lab.mjs video 65 --isolated --continue --sources=8` to keep capturing through a timeout. Repeat at two sources. In both runs S2 warned and failed, all remaining slots advanced and healthy files decoded without reported loss. The hardware refusal case at both counts fell back to software on S2. Keep relay stalls, real volume failures and integration retests open.

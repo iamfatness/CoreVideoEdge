@@ -1,5 +1,8 @@
 #include "IsoProcess.h"
+#include "core/BoundedAsyncLog.h"
+#ifdef EDGE_STALL_LAB
 #include "Stall.h"
+#endif
 #include "edge/SteadyClock.h"
 #include <windows.h>
 #include <psapi.h>
@@ -11,15 +14,17 @@
 namespace corevideo::edge {
 namespace {
 
-constexpr uint32_t kVersion = 1;
+constexpr uint32_t kVersion = 2;
 constexpr auto kLimit = 300'000'000LL;  // 30 seconds in 100 ns ticks
 
-// Fixed-width protocol between binaries in the same lab build. No pointers,
+// Fixed-width protocol between binaries in the same x64 build. No pointers,
 // parent heap data, meeting credentials or media are transmitted.
 #define ISO_METRICS(X) X(videoFrames) X(prerollFrames) X(heldRepeats) X(videoDropped) \
   X(encoderBacklogPeak) X(cadenceRepeats) X(cadenceSkipped) X(videoLost) X(audioSamples) \
   X(silenceSamples) X(audioLostPackets) X(lastWidth) X(lastHeight) X(msSinceVideo) \
-  X(msSinceAudio) X(bytes) X(worstDrain100ns) X(worstGap100ns)
+  X(msSinceAudio) X(bytes) X(worstDrain100ns) X(worstGap100ns) \
+  X(worstRead100ns) X(worstConform100ns) X(worstVideoWrite100ns) X(worstAudioWrite100ns) \
+  X(finalize100ns) X(probeFailed) X(msSinceGrowth)
 struct Snapshot {
 #define LAB_FIELD(f) decltype(IsoSourceHealth::f) f{};
   ISO_METRICS(LAB_FIELD)
@@ -35,7 +40,10 @@ struct Channel {
   uint32_t ringEpoch{};
   std::atomic<uint32_t> participant{};
   std::atomic<int64_t> epoch{}, stop{}, progress{};
-  std::atomic<int> opened{}, injected{};
+  std::atomic<int> opened{};
+#ifdef EDGE_STALL_LAB
+  std::atomic<int> injected{};
+#endif
   std::atomic_flag busy{};
   Snapshot snapshot;
 };
@@ -86,7 +94,11 @@ struct Handles {
 // Explicit environment allowlist. No arbitrary parent settings or SDK variables.
 std::vector<wchar_t> environment() {
   std::vector<wchar_t> block;
-  for (auto name : {L"EDGE_LAB_LONG", L"EDGE_LAB_STALL", L"LOCALAPPDATA", L"SystemRoot", L"TEMP", L"TMP"}) {
+  for (auto name : {
+#ifdef EDGE_STALL_LAB
+      L"EDGE_LAB_LONG", L"EDGE_LAB_STALL",
+#endif
+      L"LOCALAPPDATA", L"SystemRoot", L"TEMP", L"TMP"}) {
     if (const auto value = _wgetenv(name)) {
       const auto item = std::wstring(name) + L"=" + value;
       block.insert(block.end(), item.begin(), item.end());
@@ -106,7 +118,12 @@ bool launch(Handles& h) {
   std::array<wchar_t, 32768> self{};
   const auto n = GetModuleFileNameW(nullptr, self.data(), static_cast<DWORD>(self.size()));
   if (!n || n == self.size()) return false;
-  auto exe = std::filesystem::path(self.data()).parent_path() / "corevideo-edge-iso-lab.exe";
+  auto exe = std::filesystem::path(self.data()).parent_path();
+#ifdef EDGE_STALL_LAB
+  exe /= "corevideo-edge-iso-lab.exe";
+#else
+  exe /= "corevideo-edge-iso.exe";
+#endif
   std::wstring args = L"\"" + exe.wstring() + L"\" " + std::to_wstring(reinterpret_cast<uintptr_t>(h.mapping));
   auto env = environment();
   STARTUPINFOEXW si{};
@@ -140,7 +157,9 @@ int runIsoProcess(HANDLE page) {
   auto& c = *h.channel;
   if (c.version != kVersion || c.size != sizeof(c) || c.slot < 1 || c.slot > 8 ||
       c.path[std::size(c.path)-1] != 0) return 2;
+#ifdef EDGE_STALL_LAB
   lab::injected = &c.injected;
+#endif
   IsoSourceConfig config;
   config.index = c.index;
   config.slot = c.slot;
@@ -183,10 +202,12 @@ struct IsoProcess::Impl : Handles {
     if (GetProcessMemoryInfo(process, reinterpret_cast<PROCESS_MEMORY_COUNTERS*>(&memory), sizeof(memory)))
       peak = std::max<uint64_t>(peak, memory.PrivateUsage);
     auto& c = *channel;
+#ifdef EDGE_STALL_LAB
     if (!sawInjection && c.injected.load()) {
       sawInjection = true;
       core::nativeLogf("[lab] begin %s isolated\n", std::getenv("EDGE_LAB_STALL"));
     }
+#endif
     if (c.busy.test_and_set()) return;
     const auto value = c.snapshot;
     c.busy.clear();
@@ -203,18 +224,19 @@ struct IsoProcess::Impl : Handles {
     failure = true;
     cached.state = "failed";
     cached.warning = message;
-    if (WaitForSingleObject(process, 0) != WAIT_OBJECT_0) {
-      if (!TerminateJobObject(job, ERROR_TIMEOUT) || WaitForSingleObject(process, 2000) != WAIT_OBJECT_0)
-        cached.warning += " Worker exit unconfirmed.";
+    if (process && WaitForSingleObject(process, 0) != WAIT_OBJECT_0) {
+      // Request termination without waiting on the controller. Release is a
+      // separate condition, checked before the next take can be accepted.
+      if (!TerminateJobObject(job, ERROR_TIMEOUT)) cached.warning += " Worker exit unconfirmed.";
     }
-    core::nativeLogf("[lab] failed slot=%d peak=%llu %s\n", cached.slot, peak, cached.warning.c_str());
+    core::nativeLogf("[iso-worker] failed slot=%d peak=%llu %s\n", cached.slot, peak, cached.warning.c_str());
   }
 };
 
 IsoProcess::IsoProcess() : impl_(std::make_unique<Impl>()) {}
 IsoProcess::~IsoProcess() = default;
 
-bool IsoProcess::start(const IsoSourceConfig& config, std::string& error) {
+bool IsoProcess::start(const IsoSourceConfig& config, std::string& error, const std::atomic<bool>& cancelled) {
   auto& h = *impl_;
   error = "Could not start the isolated ISO writer.";
   SECURITY_ATTRIBUTES sa{sizeof(sa), nullptr, TRUE};
@@ -237,18 +259,31 @@ bool IsoProcess::start(const IsoSourceConfig& config, std::string& error) {
   const auto deadline = steadyNow100ns() + kLimit;
   if (!launch(h)) return false;
   SetHandleInformation(h.mapping, HANDLE_FLAG_INHERIT, 0);
-  while (!c.opened.load() && steadyNow100ns() < deadline) {
+  while (!c.opened.load() && !cancelled.load() && steadyNow100ns() < deadline) {
     if (WaitForSingleObject(h.process, 10) != WAIT_TIMEOUT) break;
     h.sample();
   }
   h.sample();
-  if (c.opened.load() != 1) {
-    h.fail(c.opened.load() < 0 ? "Writer open failed." : "Writer timed out or exited during open.");
+  if (cancelled.load() || c.opened.load() != 1 || released()) {
+    h.fail(cancelled.load() ? "Opening cancelled." :
+        c.opened.load() < 0 ? "Writer open failed." : "Writer timed out or exited during open.");
     error = h.cached.warning;
     return false;
   }
   error.clear();
   return true;
+}
+
+bool IsoProcess::released() const {
+  return !impl_->process || WaitForSingleObject(impl_->process, 0) == WAIT_OBJECT_0;
+}
+
+void IsoProcess::cancelPrepared() {
+  // No shared epoch or media demand has been issued. Never discard files.
+  if (!released()) {
+    impl_->fail("Opening cancelled.");
+    WaitForSingleObject(impl_->process, 250);
+  }
 }
 
 void IsoProcess::begin(int64_t epoch) {
@@ -266,7 +301,11 @@ IsoSourceHealth IsoProcess::health() {
     h.sample();
     if (WaitForSingleObject(h.process, 0) != WAIT_TIMEOUT) h.fail("Writer exited unexpectedly.");
     const auto last = h.channel->progress.load();
-    if (last && steadyNow100ns() - last >= kLimit) h.fail("Writer stopped progressing.");
+    if (last) {
+      const auto age = steadyNow100ns() - last;
+      h.cached.heartbeatAgeMs = std::max<int64_t>(age, 0) / 10'000;
+      if (age >= kLimit) h.fail("Writer stopped progressing.");
+    }
   }
   return h.cached;
 }
@@ -281,11 +320,12 @@ void IsoProcess::stop(int64_t stopAt) {
     if (steadyNow100ns() >= deadline) h.fail("Writer timed out during stop.");
   }
   h.sample();
+  if (h.failure && !released()) WaitForSingleObject(h.process, 1500);
   DWORD status = STILL_ACTIVE;
   if (!GetExitCodeProcess(h.process, &status) || status != 0 || h.cached.state != "finalized")
     h.fail("Writer did not close cleanly.");
   h.finished = true;
-  core::nativeLogf("[lab] closed slot=%d ok=%d peak=%llu drain=%lld gap=%lld\n",
+  core::nativeLogf("[iso-worker] closed slot=%d ok=%d peak=%llu drain=%lld gap=%lld\n",
       h.cached.slot, !h.failure, h.peak, h.cached.worstDrain100ns, h.cached.worstGap100ns);
 }
 }  // namespace corevideo::edge

@@ -17,7 +17,7 @@
 
 #include "edge/IsoSourceRecorder.h"
 #include <future>
-#ifdef EDGE_ISOLATE_LAB
+#ifdef EDGE_ISO_PROCESS
 #include "IsoProcess.h"
 #endif
 
@@ -76,6 +76,7 @@ class IsoSession {
   // Called only after the controller revalidates the frozen routes.
   void begin(std::int64_t epoch100ns);
   void cancelPrepared();
+  [[nodiscard]] bool released() const;
   void setProgress(std::vector<IsoSourceHealth> snapshot);
   [[nodiscard]] std::vector<IsoSourceHealth> progress() const;
   // Finalizes every file (in parallel) and rewrites manifest.json.
@@ -106,8 +107,20 @@ class IsoSession {
   std::string manifestError_, volumeWarning_;
   bool manifestDirty_ = false;
   std::future<std::string> manifestWrite_;
-  std::future<std::pair<std::filesystem::path, std::string>> volumeProbe_;
-#ifdef EDGE_ISOLATE_LAB
+  struct StorageReading {
+    std::int64_t epoch = 0, measuredAt = 0;
+    std::string warning;
+    std::vector<std::int64_t> bytes;
+  };
+  struct Growth {
+    std::int64_t bytes = -1, changedAt = 0;
+    bool failed = false;
+  };
+  std::vector<Growth> growth_;
+  std::vector<std::filesystem::path> files_;
+  std::future<StorageReading> volumeProbe_;
+  std::int64_t probeStarted_ = 0;
+#ifdef EDGE_ISO_PROCESS
   using Recorder = IsoProcess;
 #else
   using Recorder = IsoSourceRecorder;

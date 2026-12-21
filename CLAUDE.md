@@ -5,6 +5,10 @@ file in the same change as any substantive work.
 
 ## Scope
 
+- Stage `corevideo-edge-iso.exe` beside the node on Windows. One supervised
+  writer owns each ISO. The in-process comparison is restricted to the stall
+  lab. Do not infer an encoder failure from file size or silent audio.
+
 - During open and drain only the operation worker owns the session internals.
   Use the guarded transition snapshot from the controller. Copy the take key
   into every completion. Keep legacy command replies terminal. See

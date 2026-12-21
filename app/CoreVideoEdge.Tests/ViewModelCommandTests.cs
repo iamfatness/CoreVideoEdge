@@ -19,7 +19,7 @@ public sealed class ViewModelCommandTests
         Assert.False(vm.Record.PrimaryEnabled);
         Assert.Equal("A", vm.State!.TakeId);
         await vm.Record.StopAsync();
-        Assert.Contains("""{"cmd":"record-stop"}""", node.Sent);
+        Assert.Contains("""{"cmd":"record-stop","expectedTakeId":"A"}""", node.Sent);
         vm.Apply(EdgeState.Parse("""{"recording":{"active":false,"phase":"stopping","busy":true}}"""));
         Assert.True(vm.Record.Locked);
         Assert.False(vm.Record.PrimaryEnabled);
@@ -36,6 +36,28 @@ public sealed class ViewModelCommandTests
         vm.NodeExited("Lost the node.");
         Assert.False(vm.Record.PrimaryEnabled);
         Assert.Contains("unknown", vm.Record.PrimaryText);
+    }
+
+    [Fact]
+    public void RecordingReportsWriterStallsSeparatelyFromSourceAndProbeLoss()
+    {
+        var state = EdgeState.Parse("""
+            {"recording":{"active":true,"phase":"recording","streams":[
+              {"slot":2,"index":1,"state":"recording","writerHeartbeatMs":5100,
+               "observedBytes":4096,"msSinceGrowth":4000,"msSinceVideo":10}
+            ]}}
+            """);
+        var stream = Assert.Single(state.Streams);
+        var row = new IsoRowViewModel(2);
+        row.ApplyStream(stream, null);
+        Assert.Equal("WRITER STALLED", row.Tag);
+        Assert.Contains("observed", row.Size);
+        Assert.Null(stream.Bytes);
+        row.ApplyStream(stream with { WriterHeartbeatMs = 10, MsSinceVideo = 4200 }, null);
+        Assert.Equal("INPUT STALLED", row.Tag);
+        row.ApplyStream(stream with { WriterHeartbeatMs = 10, ProbeFailed = true }, null);
+        Assert.Equal("Unknown", row.Size);
+        Assert.Equal("REC", row.Tag);
     }
 
     // Serializes exactly like EdgeNodeClient.SendAsync (minus the id).

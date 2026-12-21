@@ -103,14 +103,14 @@ int EdgeController::run() {
     for (auto& item : batch) {
       if (auto* command = std::get_if<Command>(&item)) handleCommand(command->line);
       else if (auto* notice = std::get_if<EngineNotice>(&item)) handleNotice(*notice);
-      else { endTransmission(); quit_ = true; }  // parent EOF
+      else { endTransmission(); shutdownCause_ = StopCause::ParentGone; quit_ = true; }  // parent EOF
       if (quit_) break;
     }
     if (quit_) break;
     tick();
     publishState();
   }
-  if (take_.busy()) stopTake("Edge is shutting down.", StopCause::Quit);
+  if (take_.busy()) stopTake(shutdownCause_ == StopCause::ParentGone ? "Control lost. Recording stopped." : "", shutdownCause_);
   while (operation_.valid()) {
     operation_.wait_for(std::chrono::milliseconds(50));
     pollTake();
@@ -175,18 +175,27 @@ void EdgeController::handleCommand(const std::string& line) {
   } else if (cmd == "set-record-format") {
     error = cmdRecordFormat(c);
   } else if (cmd == "record-start") {
-    error = cmdRecordStart();
+    if (take_.phase() == TakePhase::Opening) {
+      if (startIds_.size() >= 64) error = "Start already pending. Wait for completion.";
+    } else {
+      error = cmdRecordStart();
+    }
     if (error.empty()) {
-      startId_ = id;
+      startIds_.push_back(id);
       publishState(true);
       return;  // reply after all writers open or cleanup completes
     }
   } else if (cmd == "record-stop") {
-    if (!take_.busy()) error = "Not recording.";
+    const auto* expected = c.get("expectedTakeId");
+    if (expected && (!expected->isString() || expected->asString() != take_.key().id))
+      error = "The requested take is no longer current. Check Record.";
+    else if (!take_.busy()) error = "Not recording.";
+    else if (take_.phase() == TakePhase::Incomplete) error = "Waiting for the previous writers to exit.";
     else if (stopIds_.size() >= 64) error = "Stop is already pending. Wait for completion.";
     else {
       stopIds_.push_back(id);
-      stopTake({}, StopCause::Operator);
+      if (take_.phase() == TakePhase::Stopping) publishState(true);
+      else stopTake({}, StopCause::Operator);
       return;
     }
   } else if (isCommsVerb(cmd)) {
@@ -451,6 +460,10 @@ bool EdgeController::routesStillReady() const {
 }
 
 void EdgeController::pollTake() {
+  if (take_.phase() == TakePhase::Incomplete && take_.busy() && session_.released()) {
+    take_.released(take_.key());
+    publishState(true);
+  }
   using namespace std::chrono_literals;
   if (take_.phase() == TakePhase::Opening && !routesStillReady())
     stopTake("Meeting or routing changed during open.", StopCause::RoutingChanged);
@@ -468,8 +481,8 @@ void EdgeController::pollTake() {
         for (const auto& s : armedSources_) sendIsoDemand(s.slot, isoRingEpoch_);
         lastDiskCheck_ = {};
         publishState(true);
-        reply(startId_, {});
-        startId_.clear();
+        for (const auto& id : startIds_) reply(id, {});
+        startIds_.clear();
         return;
       }
     }
@@ -492,14 +505,15 @@ void EdgeController::pollTake() {
           ? WriterEvent::Finalized : WriterEvent::Failed);
     diskWarning_ = result.error;
   }
-  take_.finish(result.key, drained && result.error.empty(), true);
+  if (!session_.released()) result.error = "Writer exit unconfirmed. New takes remain locked.";
+  take_.finish(result.key, drained && result.error.empty(), session_.released());
   if (take_.phase() == TakePhase::Incomplete && result.error.empty())
     result.error = "Recording stopped. Some ISO files did not finalize. Check Record.";
   if (!result.error.empty() && recordingWarning_.empty()) recordingWarning_ = result.error;
   publishState(true);
   if (!drained) {
-    reply(startId_, result.error);
-    startId_.clear();
+    for (const auto& id : startIds_) reply(id, result.error);
+    startIds_.clear();
   }
   for (const auto& id : stopIds_) reply(id, result.error);
   stopIds_.clear();
@@ -993,11 +1007,15 @@ Json EdgeController::buildState() const {
   state.emplace("subscriptions", Json(std::move(selections)));
 
   // Recording: live health while a take runs; the last take's final health after.
-  const bool active = take_.busy() && take_.epoch() > 0;
+  const bool active = take_.busy() && take_.phase() != TakePhase::Incomplete && take_.epoch() > 0;
   const auto healths = take_.phase() == TakePhase::Recording ? session_.health()
-      : take_.busy() ? session_.progress() : lastTakeHealth_;
+      : operation_.valid() ? session_.progress() : lastTakeHealth_;
   Json::Object recording{{"active", active}, {"phase", take_.phaseName()}, {"busy", take_.busy()}};
   if (!take_.key().id.empty()) recording.emplace("takeId", take_.key().id);
+  if (take_.stopAt()) recording.emplace("stopReason", take_.stopReason());
+  const auto& operationIds = take_.phase() == TakePhase::Opening ? startIds_ : stopIds_;
+  if (take_.busy() && !operationIds.empty() && !operationIds.back().empty())
+    recording.emplace("operationId", operationIds.back());
   if (active) {
     recording.emplace("startedUtc", startedUtc_);
     recording.emplace("elapsedMs", static_cast<double>(((take_.stopAt() ? take_.stopAt() : steadyNow100ns()) - take_.epoch()) / 10'000));
@@ -1017,7 +1035,12 @@ Json EdgeController::buildState() const {
   if (active && rawMediaActive_ && !*rawMediaActive_ && warning.empty()) {
     warning = "Zoom raw data is not active (the host has not allowed this node to record). ISOs hold black and silence until it is.";
   }
-  if (!warning.empty()) recording.emplace("warning", warning);
+  Json::Array warningList;
+  if (!warning.empty()) {
+    recording.emplace("warning", warning);
+    warningList.emplace_back(warning);
+  }
+  if (!diskWarning_.empty() && diskWarning_ != warning) warningList.emplace_back(diskWarning_);
   Json::Array streams;
   for (const auto& h : healths) {
     Json::Object row{
@@ -1046,16 +1069,41 @@ Json EdgeController::buildState() const {
     if (h.msSinceVideo >= 0) row.emplace("msSinceVideo", static_cast<double>(h.msSinceVideo));
     if (h.msSinceAudio >= 0) row.emplace("msSinceAudio", static_cast<double>(h.msSinceAudio));
     if (h.bytes > 0) row.emplace("bytes", static_cast<double>(h.bytes));
+    if (h.heartbeatAgeMs >= 0 && h.state == "recording")
+      row.emplace("writerHeartbeatMs", static_cast<double>(h.heartbeatAgeMs));
+    if (h.probeFailed) row.emplace("probeFailed", true);
+    else if (h.observedBytes >= 0 && h.state == "recording") {
+      row.emplace("observedBytes", static_cast<double>(h.observedBytes));
+      row.emplace("msSinceGrowth", static_cast<double>(h.msSinceGrowth));
+    }
+    if (h.worstDrain100ns > 0) {
+      auto ms = [](auto ticks) { return static_cast<double>(ticks) / 10'000; };
+      Json::Object timings{
+          {"read", ms(h.worstRead100ns)}, {"conform", ms(h.worstConform100ns)},
+          {"videoWrite", ms(h.worstVideoWrite100ns)}, {"audioWrite", ms(h.worstAudioWrite100ns)},
+          {"drain", ms(h.worstDrain100ns)}, {"gap", ms(h.worstGap100ns)}};
+      if (h.finalize100ns > 0) timings.emplace("finalize", ms(h.finalize100ns));
+      row.emplace("worstMs", Json(std::move(timings)));
+    }
     std::string streamWarning = isoMediaWarning(h);
+    if (h.state == "recording" && h.heartbeatAgeMs >= 5000)
+      streamWarning = "Writer stalled. Check the recording drive. Other slots continue.";
+    else if (h.probeFailed && streamWarning.empty()) streamWarning = "Cannot measure file growth.";
+    else if (h.msSinceGrowth >= 15000 && streamWarning.empty())
+      streamWarning = "File size unchanged for 15 seconds. Check storage and encoder progress.";
     if (streamWarning.empty() && active && h.state == "recording") {
       if (h.msSinceVideo < 0 && ((take_.stopAt() ? take_.stopAt() : steadyNow100ns()) - take_.epoch()) > 50'000'000)
         streamWarning = "No video received yet.";
       else if (h.msSinceVideo > 3000)
         streamWarning = "No video for " + std::to_string(h.msSinceVideo / 1000) + " s.";
     }
-    if (!streamWarning.empty()) row.emplace("warning", streamWarning);
+    if (!streamWarning.empty()) {
+      row.emplace("warning", streamWarning);
+      warningList.emplace_back("S" + std::to_string(h.slot) + " " + streamWarning);
+    }
     streams.emplace_back(std::move(row));
   }
+  recording.emplace("warnings", Json(std::move(warningList)));
   recording.emplace("streams", Json(std::move(streams)));
   state.emplace("recording", Json(std::move(recording)));
   return Json(std::move(state));

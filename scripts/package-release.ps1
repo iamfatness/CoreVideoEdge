@@ -119,10 +119,13 @@ Step "stage $stage"
 New-Item -ItemType Directory -Force $stage | Out-Null
 Copy-Item (Join-Path $publish '*') $stage -Recurse
 # Test and validator tools stay out of the product.
+if (Get-ChildItem (Join-Path $build 'bin') -Filter '*-lab.exe') {
+  throw 'The release output includes lab binaries. Use a clean production build directory.'
+}
 $skip = @('corevideo-edge-tests.exe', 'corevideo-edge-ndi-probe.exe')
 Get-ChildItem (Join-Path $build 'bin') | Where-Object { $skip -notcontains $_.Name -and $_.Extension -ne '.pdb' } |
   ForEach-Object { Copy-Item $_.FullName $stage -Recurse -Force }
-foreach ($required in 'CoreVideoEdge.exe', 'corevideo-edge.exe', 'corevideo-zoom-engine.exe', 'corevideo-zoom-engine-fake.exe', 'sdk.dll') {
+foreach ($required in 'CoreVideoEdge.exe', 'corevideo-edge.exe', 'corevideo-edge-iso.exe', 'corevideo-zoom-engine.exe', 'corevideo-zoom-engine-fake.exe', 'sdk.dll') {
   if (-not (Test-Path (Join-Path $stage $required))) { Fail "staged folder is missing $required" }
 }
 Copy-Item (Join-Path $repo 'README.md') $stage
@@ -184,7 +187,7 @@ Test-Payload $stage 'staged'
 Step 'manifest, zip, installer'
 $files = Get-ChildItem $stage -Recurse -File
 $exeHashes = [ordered]@{}
-foreach ($exe in 'CoreVideoEdge.exe', 'corevideo-edge.exe', 'corevideo-zoom-engine.exe', 'corevideo-zoom-engine-fake.exe') {
+foreach ($exe in 'CoreVideoEdge.exe', 'corevideo-edge.exe', 'corevideo-edge-iso.exe', 'corevideo-zoom-engine.exe', 'corevideo-zoom-engine-fake.exe') {
   $exeHashes[$exe] = (Get-FileHash (Join-Path $stage $exe) -Algorithm SHA256).Hash.ToLowerInvariant()
 }
 $nodeVersion = ((& (Join-Path $stage 'corevideo-edge.exe') --version) -replace '^corevideo-edge ', '').Trim()

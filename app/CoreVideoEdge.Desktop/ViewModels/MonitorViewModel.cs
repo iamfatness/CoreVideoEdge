@@ -204,7 +204,9 @@ public sealed class TileViewModel : ObservableObject, IDisposable
 
         IsoVisible = sub.Iso;
         IsoWriting = sub.Iso && s.Recording && stream?.State is "recording" or "opening";
-        IsoText = IsoWriting && s.RecordingElapsedMs is long ms ? $"ISO {Format.Clock(ms)}" : "ISO";
+        var stalledWriter = IsoWriting && stream?.WriterHeartbeatMs >= 5000;
+        IsoText = stalledWriter ? "ISO writer stalled"
+            : IsoWriting && s.RecordingElapsedMs is long ms ? $"ISO {Format.Clock(ms)}" : "ISO";
 
         // Degraded: under 90% of a constant target rate for 3 s (target known
         // only for 30/60 record formats), or frames lost in the last 10 s.
@@ -244,7 +246,7 @@ public sealed class TileViewModel : ObservableObject, IDisposable
             PictureOpacity = 0.4;
             SlateVisible = !HasPicture;
         }
-        else if (fpsDegraded || LostRising) Set(TileHealth.Degraded, null, Tone.Warn);
+        else if (stalledWriter || fpsDegraded || LostRising) Set(TileHealth.Degraded, null, Tone.Warn);
         else Set(TileHealth.Healthy, null, Tone.Neutral);
 
         // No live picture: the last measured size/rate/level are not current,

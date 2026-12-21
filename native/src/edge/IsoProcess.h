@@ -4,12 +4,14 @@
 
 namespace corevideo::edge {
 
-// Prototype restricted to the stall lab. One private IPC mapping and job per ISO.
+// One private IPC mapping and job per ISO. The owner is single-threaded.
 class IsoProcess {
  public:
   IsoProcess();
   ~IsoProcess();
-  bool start(const IsoSourceConfig& config, std::string& error);
+  bool start(const IsoSourceConfig& config, std::string& error, const std::atomic<bool>& cancelled);
+  void cancelPrepared();
+  [[nodiscard]] bool released() const;
   void begin(std::int64_t epoch);
   void stop(std::int64_t stopAt);
   void setParticipant(std::uint32_t id);

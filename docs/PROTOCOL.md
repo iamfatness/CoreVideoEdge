@@ -36,7 +36,7 @@ Every command may carry an `"id"`; the reply echoes it:
 | `set-record-folder` | `path` | Not while recording. |
 | `set-file-prefix` | `prefix` | Not while recording. |
 | `record-start` | | Requires Engine On, confirmed active raw media and a settled room. Requires a writable folder with at least 2 GiB and ten minutes of capacity at this load, and at least one armed ISO. All armed guests must be present. All files open or none do. |
-| `record-stop` | | Finalizes files in parallel and rewrites `manifest.json`. Returns `ok:false` if any file failed to finalize or the final manifest could not be written. Check `recording.active` and the streams before retrying. The take can be stopped even when saving failed. |
+| `record-stop` | optional `expectedTakeId` | Refuses a mismatched ID. Finalizes files in parallel and rewrites `manifest.json`. Returns `ok:false` if any file failed to finalize or the final manifest could not be written. Check `recording.active` and the streams before retrying. The take can be stopped even when saving failed. |
 | `engine` | `on` (default true) | Engine On: `true` asks Zoom for raw media (and asks the host for record permission when this account lacks it); `false` releases it. Refused off while recording. Applies when next in a meeting if sent before joining. The routing is re-sent automatically when raw media returns. |
 | `set-feeds` | `mode` (`off`/`ndi`/`srt`), `srtHost`, `srtBasePort` (10000), `srtLatencyMs` (120), `srtPassphrase` | Live feeds of every routed slot to CoreVideo Pro. NDI source `CoreVideo Edge <node> S<n>`; SRT caller to `srtHost:srtBasePort+n-1` (Pro's SRT input listeners). The passphrase is never logged or published. Refused with the reason when the NDI runtime or FFmpeg is missing. |
 | `set-record-format` | `height` (1080 or 720) | 16:9 at that height. Not while recording. The frame rate is per slot (`set-fps`); a non-zero `fps` here is refused. Constant 30/60 snaps every frame to the grid; repeats and skips are counted. |
@@ -115,12 +115,25 @@ estimated or defaulted for display.
   `active` from capture start through drain. Treat opening and stopping as
   locked even if `active` is false. An absent phase on older nodes means
   use the legacy active flag. Never infer successful closure from process exit.
-- `record-start` replies after the all-ready barrier or cleanup. A second start
-  is refused while busy. Stop during opening cancels that start. Up to 64
-  concurrent stop requests join one operation. A forced `stopping` snapshot
+- `record-start` replies after the all-ready barrier or cleanup. Duplicate
+  requests during opening join the same start. A start during capture or drain
+  is refused. Stop during opening cancels that start. Up to 64 concurrent
+  requests per operation share the result. While pending, `operationId` echoes
+  the most recent command ID when present. `stopReason` records the cause. A forced `stopping` snapshot
   acknowledges receipt. Command results remain terminal. The elapsed capture
   clock freezes at the first stop. During opening and stopping, `transitionMs`
   tracks time in that phase. Check stream states and warnings after five seconds.
+- `writerHeartbeatMs` measures the age of the last finished ring drain in
+  the writer process. A 5 s delay warns. At 30 s without progress the node
+  fails that slot and requests termination of its private job. A confirmed
+  exit is required before reusing resources. This does not bound a stalled
+  volume or journal operation.
+- `worstMs` contains maximum read, conform, videoWrite, audioWrite, drain
+  and gap durations, with finalize when measured. `observedBytes` and
+  `msSinceGrowth` come from asynchronous file probes. `probeFailed` means
+  growth could not be measured. Only closed files have a final `bytes` value.
+  These measurements do not establish playability. `recording.warnings`
+  collects take and slot warnings alongside the legacy singular fields.
 - After `record-stop`, `recording.streams` keeps the finished take's final
   health until the next take starts. The manifest sets `complete` only when all
   writers finalized nonempty files. Check per-stream warnings for missing

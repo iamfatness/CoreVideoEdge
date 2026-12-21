@@ -56,10 +56,13 @@ public sealed class IsoRowViewModel : ObservableObject
         Held = s.HeldRepeats is long held && held > 0 ? $"held {Format.Count(held)}, source stalled" : s.HeldRepeats is not null ? "0" : "";
         Cadence = s.CadenceRepeats is long rep && s.CadenceSkipped is long skip ? $"+{Format.Count(rep)} / −{Format.Count(skip)}" : "";
         AudioDb = s.State is "recording" or "opening" ? p?.AudioDb : null;
-        Size = s.Bytes is long b ? Format.Bytes(b) : "";
+        Size = s.Bytes is long b ? Format.Bytes(b)
+            : s.ProbeFailed ? "Unknown" : s.ObservedBytes is long live ? $"{Format.Bytes(live)} observed" : "";
         (Tag, TagTone) = s.State switch
         {
             "opening" => ("OPENING", Tone.Warn),
+            "recording" when s.WriterHeartbeatMs >= 5000 => ("WRITER STALLED", Tone.Warn),
+            "recording" when s.MsSinceVideo > 3000 => ("INPUT STALLED", Tone.Warn),
             "recording" => ("REC", Tone.Rec),
             "finalizing" => ("FINALIZING", Tone.Warn),
             "finalized" => ("SAVED", Tone.Live),
@@ -96,6 +99,7 @@ public sealed class RecordViewModel : ObservableObject
     private bool _starting;
     private bool _stopping;
     private bool _confirmStop;
+    private string? _confirmTakeId;
     private int _startingCount;
 
     public RecordViewModel(MainViewModel main)
@@ -253,6 +257,7 @@ public sealed class RecordViewModel : ObservableObject
     {
         if (Recording)
         {
+            _confirmTakeId = S?.TakeId;
             _confirmStop = true;  // stopping closes every file: confirm inline
             RaiseAll();
             return Task.CompletedTask;
@@ -280,13 +285,14 @@ public sealed class RecordViewModel : ObservableObject
 
     public async Task StopAsync()
     {
+        var expectedTakeId = _confirmStop ? _confirmTakeId : S?.TakeId;
         _confirmStop = false;
         _actionError = null;
         _stopping = true;
         RaiseAll();
         try
         {
-            var result = await _main.SendAsync("record-stop");
+            var result = await _main.SendAsync("record-stop", expectedTakeId is null ? null : new { expectedTakeId });
             if (!result.Ok) _actionError = result.Error;
         }
         finally
@@ -306,7 +312,7 @@ public sealed class RecordViewModel : ObservableObject
     {
         if (_pendingFormat is { } pf && s.RecordFormat is { } rf && rf.Height == pf) _pendingFormat = null;
         if (!_prefixEditing) _prefix = s.FilePrefix;
-        if (!s.Recording) _confirmStop = false;
+        if (!s.Recording || s.TakeId != _confirmTakeId) _confirmStop = false;
 
         // Live or last-take streams win; otherwise the armed list for the next take.
         var wanted = new List<(int Slot, Action<IsoRowViewModel> Apply)>();

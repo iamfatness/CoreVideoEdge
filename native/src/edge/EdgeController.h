@@ -153,7 +153,9 @@ class EdgeController {
   std::atomic<bool> cancelOpen_{false};
   std::future<Completion> operation_;
   std::vector<IsoSourceRequest> armedSources_;
-  std::string startId_, startedUtc_;
+  std::string startedUtc_;
+  std::vector<std::string> startIds_;
+  StopCause shutdownCause_ = StopCause::Quit;
   std::int64_t transitionSince_ = 0;
   std::vector<std::string> stopIds_;
   PreviewPublisher preview_;

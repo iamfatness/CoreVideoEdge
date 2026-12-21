@@ -102,6 +102,8 @@ IsoSession::~IsoSession() {
 std::string IsoSession::prepare(const IsoSessionRequest& request, const std::atomic<bool>& cancelled) {
   if (active_) return "Already recording.";
   volumeWarning_.clear();
+  files_.clear();
+  growth_.clear();
   manifestError_.clear();
   manifestDirty_ = false;
   sessionDir_.clear();
@@ -153,6 +155,7 @@ std::string IsoSession::prepare(const IsoSessionRequest& request, const std::ato
   participantHistory_.clear();
 
   std::string failure;
+  std::vector<std::future<std::string>> opening;
   int index = 0;
   for (const auto& source : request_.sources) {
     if (cancelled.load()) {
@@ -167,22 +170,39 @@ std::string IsoSession::prepare(const IsoSessionRequest& request, const std::ato
     config.participantId = source.participantId;
     config.displayName = source.displayName;
     config.path = dir / isoFileName(index, source.displayName, "zoom" + std::to_string(source.participantId));
+    files_.push_back(config.path);
+    growth_.emplace_back();
     config.shmPrefix = request_.shmPrefix;
     config.isoRingEpoch = request_.isoRingEpoch;
 
     config.writer = request_.writer;
     config.writer.constantFps = source.constantFps;
-    auto recorder = std::make_unique<Recorder>();
-    std::string error;
-    if (!recorder->start(config, error)) {
-      failure = error;
-      break;
-    }
-    auto ready = recorder->health();
-    ready.state = "ready";
-    updateProgress(ready);
-    recorders_.push_back(std::move(recorder));
+    auto* recorder = recorders_.emplace_back(std::make_unique<Recorder>()).get();
     participantHistory_.push_back({source.participantId});
+    opening.push_back(std::async(std::launch::async, [this, recorder, config, &cancelled] {
+      std::string error;
+#ifdef EDGE_ISO_PROCESS
+      const bool ok = recorder->start(config, error, cancelled);
+#else
+      const bool ok = recorder->start(config, error);
+#endif
+      if (!ok) return "S" + std::to_string(config.slot) + " " + error;
+      auto ready = recorder->health();
+      if (ready.state == "failed") return "S" + std::to_string(config.slot) + " failed before start.";
+      ready.state = "ready";
+      updateProgress(ready);
+      return std::string{};
+    }));
+  }
+  for (auto& task : opening) {
+    auto error = task.get();
+    if (failure.empty()) failure = std::move(error);
+  }
+  if (failure.empty()) {
+    for (const auto& recorder : recorders_) {
+      const auto h = recorder->health();
+      if (h.state == "failed") failure = "S" + std::to_string(h.slot) + " failed before start.";
+    }
   }
   if (!failure.empty()) {
     // All or nothing: a take that silently lacks one requested ISO is the
@@ -211,9 +231,20 @@ std::vector<IsoSourceHealth> IsoSession::progress() const {
 
 void IsoSession::cancelPrepared() {
   if (active_ || recorders_.empty()) return;
+#ifdef EDGE_ISO_PROCESS
+  for (auto& recorder : recorders_) recorder->cancelPrepared();
+#else
   const auto now = steadyNow100ns();
   for (auto& recorder : recorders_) recorder->stop(now);
-  recorders_.clear();
+#endif
+  if (released()) recorders_.clear();
+}
+
+bool IsoSession::released() const {
+#ifdef EDGE_ISO_PROCESS
+  for (const auto& recorder : recorders_) if (!recorder->released()) return false;
+#endif
+  return true;
 }
 
 void IsoSession::begin(std::int64_t epoch100ns) {
@@ -250,7 +281,16 @@ void IsoSession::stop(std::int64_t stopAt) {
 
 std::vector<IsoSourceHealth> IsoSession::health() const {
   std::vector<IsoSourceHealth> out;
-  for (const auto& recorder : recorders_) out.push_back(recorder->health());
+  for (size_t i = 0; i < recorders_.size(); ++i) {
+    auto h = recorders_[i]->health();
+    if (active_ && h.state == "recording" && i < growth_.size()) {
+      h.probeFailed = growth_[i].failed;
+      h.observedBytes = growth_[i].bytes;
+      if (growth_[i].changedAt)
+        h.msSinceGrowth = (steadyNow100ns() - growth_[i].changedAt) / 10'000;
+    }
+    out.push_back(std::move(h));
+  }
   return out;
 }
 
@@ -260,24 +300,68 @@ void IsoSession::pollStorage(bool probe) {
     manifestError_ = manifestWrite_.get();
     if (manifestDirty_) writeManifest(false);
   }
-  if (volumeProbe_.valid() && volumeProbe_.wait_for(0ms) == std::future_status::ready) {
-    auto [dir, warning] = volumeProbe_.get();
-    if (dir == sessionDir_) volumeWarning_ = std::move(warning);
+  if (volumeProbe_.valid()) {
+    if (volumeProbe_.wait_for(0ms) != std::future_status::ready) {
+      if (steadyNow100ns() - probeStarted_ > 50'000'000) {
+        volumeWarning_ = "Storage checks delayed. Free space and file growth are unknown.";
+        for (auto& g : growth_) g.failed = true;
+      }
+      return;
+    }
+    try {
+      const auto next = volumeProbe_.get();
+      if (next.epoch == epoch100ns_ && next.bytes.size() == growth_.size()) {
+        volumeWarning_ = next.warning;
+        for (size_t i = 0; i < growth_.size(); ++i) {
+          auto& g = growth_[i];
+          g.failed = next.bytes[i] < 0;
+          if (g.failed) continue;
+          if (next.bytes[i] > g.bytes) g.changedAt = next.measuredAt;
+          g.bytes = next.bytes[i];
+        }
+      }
+    } catch (const std::exception&) {
+      volumeWarning_ = "Storage check failed. Check the recording drive.";
+      for (auto& g : growth_) g.failed = true;
+    }
   }
-  if (!probe || volumeProbe_.valid()) return;
-  volumeProbe_ = std::async(std::launch::async, [dir = sessionDir_, count = request_.sources.size(),
-                                                settings = request_.writer] {
+  if (!probe) return;
+  // At most one outstanding read-only probe, including across takes. The
+  // Windows pool owns immutable values only. No references to the session
+  // and no future destructor waiting for a disconnected volume at shutdown.
+  using Task = std::packaged_task<StorageReading()>;
+  auto task = std::make_unique<Task>([dir = sessionDir_, files = files_, settings = request_.writer,
+                                      epoch = epoch100ns_] {
+    StorageReading result;
+    result.epoch = epoch;
     std::error_code ec;
     const auto space = std::filesystem::space(dir, ec);
-    std::string warning;
-    if (ec) warning = "Cannot read free space on the record volume: " + ec.message() + ".";
+    if (ec) result.warning = "Cannot read free space on the record volume: " + ec.message() + ".";
     else {
-      const auto disk = estimateDisk(space.available, count, settings);
-      warning = disk.refusal.empty() ? disk.warning
+      const auto disk = estimateDisk(space.available, files.size(), settings);
+      result.warning = disk.refusal.empty() ? disk.warning
           : "Disk nearly full. " + disk.warning + " Stop soon to finalize the files.";
     }
-    return std::make_pair(dir, warning);
+    for (const auto& path : files) {
+      const auto bytes = std::filesystem::file_size(path, ec);
+      result.bytes.push_back(ec || bytes > INT64_MAX ? -1 : static_cast<std::int64_t>(bytes));
+    }
+    result.measuredAt = steadyNow100ns();
+    return result;
   });
+  auto future = task->get_future();
+  probeStarted_ = steadyNow100ns();
+  auto* work = task.release();
+  if (TrySubmitThreadpoolCallback([](PTP_CALLBACK_INSTANCE, void* context) {
+        std::unique_ptr<Task> owner(static_cast<Task*>(context));
+        (*owner)();
+      }, work, nullptr)) {
+    volumeProbe_ = std::move(future);
+  } else {
+    delete work;
+    volumeWarning_ = "Storage check unavailable.";
+    for (auto& g : growth_) g.failed = true;
+  }
 }
 
 void IsoSession::rebind(int slot, std::uint32_t participantId) {

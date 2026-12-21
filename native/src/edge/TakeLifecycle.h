@@ -110,6 +110,19 @@ class TakeLifecycle {
     released_ = true;
     return true;
   }
+  [[nodiscard]] const char* stopReason() const {
+    switch (reason_) {
+      case StopCause::Leave: return "leave";
+      case StopCause::Quit: return "quit";
+      case StopCause::ParentGone: return "parent-gone";
+      case StopCause::EngineLost: return "engine-lost";
+      case StopCause::RoutingChanged: return "routing-changed";
+      case StopCause::OpenFailed: return "open-failed";
+      case StopCause::AllFailed: return "all-writers-failed";
+      default: return "operator";
+    }
+  }
+
   [[nodiscard]] const char* phaseName() const {
     switch (phase_) {
       case TakePhase::Opening: return "opening";

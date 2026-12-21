@@ -65,15 +65,21 @@ if(EDGE_STALL_LAB)
     message(FATAL_ERROR "The stall lab requires a separate SDK-free build directory.")
   endif()
   target_compile_definitions(edge_core PUBLIC EDGE_STALL_LAB)
-  if(EDGE_ISOLATE_LAB)
-    target_compile_definitions(edge_core PUBLIC EDGE_ISOLATE_LAB)
-    target_sources(edge_core PRIVATE tests/stall-lab/IsoProcess.cpp)
-    add_executable(corevideo-edge-iso-lab tests/stall-lab/worker-main.cpp)
-    target_link_libraries(corevideo-edge-iso-lab PRIVATE edge_core)
-    add_dependencies(corevideo-edge corevideo-edge-iso-lab)
-  endif()
   target_include_directories(edge_core PUBLIC tests/stall-lab)
   set_target_properties(corevideo-edge PROPERTIES OUTPUT_NAME corevideo-edge-stall-lab)
+endif()
+
+# Production uses an isolated writer per ISO. Only the comparison lab
+# can build an in-process session. Lab and release binaries never mix.
+if(NOT EDGE_STALL_LAB OR EDGE_ISOLATE_LAB)
+  target_compile_definitions(edge_core PUBLIC EDGE_ISO_PROCESS)
+  target_sources(edge_core PRIVATE src/edge/IsoProcess.cpp)
+  add_executable(corevideo-edge-iso src/edge/iso-worker-main.cpp)
+  target_link_libraries(corevideo-edge-iso PRIVATE edge_core)
+  add_dependencies(corevideo-edge corevideo-edge-iso)
+  if(EDGE_STALL_LAB)
+    set_target_properties(corevideo-edge-iso PROPERTIES OUTPUT_NAME corevideo-edge-iso-lab)
+  endif()
 endif()
 
 # Verification probe for Edge's NDI feeds (loads the NDI runtime at run time).
