@@ -1,6 +1,6 @@
 // Disposable fake node only. A completed measurement can include a FAILED deadline.
 import { spawn } from 'node:child_process';
-import { mkdirSync, mkdtempSync, rmdirSync, writeFileSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, readFileSync, rmdirSync, writeFileSync } from 'node:fs';
 import { join, resolve } from 'node:path';
 import { setTimeout as delay } from 'node:timers/promises';
 import { Control, runTool } from './lib/validator-control.mjs';
@@ -251,6 +251,17 @@ try {
     throw Error('Unexpected decoding failure or media loss in healthy files');
   if (point === 'journal' && (stop.ok || state.recording.phase !== 'incomplete'))
     throw Error('A delayed journal must report an evidence gap');
+  if (point === 'journal') {
+    const session = state.recording.sessionDir;
+    const manifest = JSON.parse(readFileSync(join(session, 'manifest.json'), 'utf8'));
+    const last = JSON.parse(readFileSync(join(session, 'take.events.jsonl'), 'utf8').trim().split('\n').at(-1));
+    const entry = JSON.parse(readFileSync(join(env.LOCALAPPDATA, 'CoreVideoEdge', 'pending', manifest.takeId + '.json'), 'utf8'));
+    trace.journalFlushMs = last.payload.priorWorstFlushMs;
+    if (manifest.complete !== false || manifest.outcome.journalWarning !== 'flush-delayed' ||
+        entry.takeId !== manifest.takeId || last.type !== 'incomplete' || last.takeId !== manifest.takeId ||
+        !(trace.journalFlushMs >= 2000 && last.payload.priorSlowestSeq > 0) ||
+        manifest.outcome.priorWorstFlushMs !== trace.journalFlushMs) throw Error('Inconsistent delayed journal evidence');
+  }
   trace.complete = true;
 } finally {
   clearTimeout(watchdog);
@@ -260,6 +271,6 @@ try {
   console.log(JSON.stringify({ run: dir.split(/[\\/]/).pop(), complete: Boolean(trace.complete),
     commands: trace.commands.filter(c => /state|record-(start|stop)/.test(c.cmd)),
     events: trace.events.filter(e => !e.text.includes('src=')), files: trace.files,
-    relayReleaseMs: trace.relayReleaseMs, lowMs: trace.lowMs, reserveMs: trace.reserveMs, offlineMs: trace.offlineMs,
+    journalFlushMs: trace.journalFlushMs, relayReleaseMs: trace.relayReleaseMs, lowMs: trace.lowMs, reserveMs: trace.reserveMs, offlineMs: trace.offlineMs,
     peakMiB: Math.round(Math.max(...trace.privateBytes.map(r => r.bytes)) / 1048576) }));
 }

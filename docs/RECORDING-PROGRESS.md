@@ -110,6 +110,16 @@ The first relay implementation deferred teardown but still needed the vendor cal
 - A Unicode profile path exposed narrow conversions in configuration and preview startup. The initial run recorded but missed its prefix and previews. A repeat with wide Windows paths passed the configured prefix, preview, journal and decode checks.
 - A 65 s injected volume probe stall returned an incomplete start at 30.003 s. A separate 65 s journal stall returned incomplete at 55.002 s after stop, with both healthy files closed within 0.1 s of stop. Both retained the busy lock until the delayed operation returned. At eight slots a 10 s journal delay reported an evidence gap with eight decodable files and no reported loss. Real volume failure, full-show and power interruption drills remain open.
 
+### Delayed journal during the second hour diagnostic
+
+The clean 6f25ea7 two-source 1080p30 hardware diagnostic failed. Both files decoded with 1,800 pairs each, zero missing or extra events, 21.2 ms worst skew, 7.1 ms worst camera spread and 2 ms end spread. Both writers reported zero frame or audio losses. The stop failed, the local index remained pending and event 3,578 was incomplete, while the manifest reported complete. A 2,014 ms checkpoint interval ended at 2,213,173 ms. This build did not record flush timings. Do not infer an exact disk delay or its cause from that interval.
+
+Over 720 resource samples the controller's post-warmup ten-minute private-byte medians rose from 3,801,088 to 3,813,376 bytes then stayed flat. The two writer medians grew 1.7% and 5.5%. Handles remained level or fell. Three successive rising windows triggered review. This run predates the audio placement and heartbeat changes. It does not qualify the deployment profile.
+
+Drain pending events before writing the final manifest. Keep ownership while attempting to correct a failed terminal write. Include the peak journal flush duration and distinguish write failure from a missed flush deadline. Keep the two-second limit and retain the pending registration on either fault.
+
+The SDK build passed 158 native and 212 managed tests. The isolated journal drill measured 10,003 ms at eight slots and 65,008 ms at two. Both kept the local entry, reported an incomplete manifest and journal with matching timings, and decoded all files without reported media loss. During the longer drill both media helpers closed within 54 ms of stop. The command failed at 55,015 ms and rejected a new take until release. These controlled results do not resolve the original storage delay or the sustained resource review.
+
 ### Discovery and interruption drills
 
 - Hosted [Windows](https://github.com/iamfatness/CoreVideoEdge/actions/runs/50849051454) and [CodeQL](https://github.com/iamfatness/CoreVideoEdge/actions/runs/50849043117) checks passed on the journal writer at 79cb414. The reader build passed 137 native and 199 managed tests locally. The new fixtures cover legacy and orphaned files, torn and corrupt events, version and sequence errors, input size limits, missing and returning directories, temporary manifests, live owners, stale registrations and disabled controls on an older node.

@@ -53,7 +53,8 @@ bool TakeJournal::open(const fs::path& index, const fs::path& dir,
       id.empty() || id.size() > 40 || id.find_first_not_of("{}-0123456789abcdefABCDEF") != std::string::npos)
     return false;
   id_ = id;
-  seq_ = 0;
+  seq_ = slowestSeq_ = 0;
+  worstFlush100ns_ = 0;
   late_ = failed_ = closing_ = false;
   std::error_code ec;
   fs::create_directories(index, ec);
@@ -111,19 +112,29 @@ void TakeJournal::run() {
     auto next = std::move(pending_.front());
     pending_.pop_front();
     lock.unlock();
-    writingSince_ = steadyNow100ns();
-    try {
-#ifdef EDGE_STALL_LAB
-      lab::block("journal", 2);
-#endif
-      if (!append(std::move(next))) failed_ = true;
-    } catch (...) {
-      failed_ = true;
-    }
-    if (delayed()) late_ = true;
-    writingSince_ = 0;
+    writeEvent(std::move(next));
     if (failed_) return;
   }
+}
+
+void TakeJournal::writeEvent(Event next) {
+  const auto start = steadyNow100ns();
+  writingSince_ = start;
+  try {
+#ifdef EDGE_STALL_LAB
+    lab::block("journal", 2);
+#endif
+    if (!append(std::move(next))) failed_ = true;
+  } catch (...) {
+    failed_ = true;
+  }
+  const auto elapsed = steadyNow100ns() - start;
+  if (elapsed > worstFlush100ns_) {
+    worstFlush100ns_ = elapsed;
+    slowestSeq_ = seq_;
+  }
+  if (elapsed > 20'000'000) late_ = true;
+  writingSince_ = 0;
 }
 
 bool TakeJournal::delayed() const {
@@ -131,16 +142,23 @@ bool TakeJournal::delayed() const {
   return at && steadyNow100ns() - at > 20'000'000;
 }
 
-bool TakeJournal::finish(bool complete, std::int64_t elapsedMs, Json::Object payload) {
-  if (!worker_.joinable()) return false;
-  post(complete && !failed() && !delayed() ? "closed" : "incomplete", elapsedMs, std::move(payload));
+bool TakeJournal::finish(bool complete, std::int64_t elapsedMs, Json::Object payload,
+                         const std::function<void()>& invalidateManifest) {
+  if (file_ == INVALID_HANDLE_VALUE) return false;
+  drain();
+  if (!failed_) {
+    payload.emplace("priorWorstFlushMs", static_cast<double>(worstFlushMs()));
+    payload.emplace("priorSlowestSeq", static_cast<double>(slowestSeq_));
+    writeEvent({complete && !failed() ? "closed" : "incomplete", elapsedMs, std::move(payload), 0});
+  }
+  if (complete && failed() && invalidateManifest) invalidateManifest();
   close();
   // Failed writes and incomplete takes remain indexed for inspection.
   if (complete && !failed()) DeleteFileW(entry_.c_str());
   return !failed();
 }
 
-void TakeJournal::close() {
+void TakeJournal::drain() {
   if (worker_.joinable()) {
     {
       std::lock_guard lock(mutex_);
@@ -150,6 +168,10 @@ void TakeJournal::close() {
     worker_.join();
   }
   pending_.clear();
+}
+
+void TakeJournal::close() {
+  drain();
   if (file_ != INVALID_HANDLE_VALUE) CloseHandle(file_);
   if (lock_ != INVALID_HANDLE_VALUE) CloseHandle(lock_);
   lock_ = file_ = INVALID_HANDLE_VALUE;

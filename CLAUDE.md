@@ -5,6 +5,10 @@ file in the same change as any substantive work.
 
 ## Scope
 
+- Drain the journal before sealing the manifest. A flush over two seconds
+  keeps the take pending even when every ISO finalized. Use the isolated
+  journal drill to check the manifest, terminal event and local index together.
+
 - Exercise both fixed rates during camera gaps. Keep CFR heartbeats short
   to avoid queueing a second of repeats at once. Include encoder backlog
   during repeats when checking the unchanged rehearsal limits. All video

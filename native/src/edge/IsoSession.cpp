@@ -285,10 +285,11 @@ void IsoSession::stop(std::int64_t stopAt, std::string reason) {
   manifestDirty_ = false;
   volumeWarning_.clear();
   stoppedUtc_ = utcNowIso8601();
+  journal_.drain();
   writeManifest(true);
-  const bool complete = manifestError_.empty() && allIsosFinalized(health()) && released();
+  const bool complete = manifestError_.empty() && allIsosFinalized(health()) && released() && !journal_.failed();
   journal_.finish(complete, elapsedAtStop_, {{"reason", stopReason_}, {"stoppedUtc", stoppedUtc_},
-      {"manifestCommitted", manifestError_.empty()}});
+      {"manifestCommitted", manifestError_.empty()}}, [this] { writeManifest(true); });
   active_ = false;
   core::nativeLogf("[iso] take stopped: %s\n", utf8Path(sessionDir_).c_str());
 }
@@ -534,7 +535,7 @@ void IsoSession::writeManifest(bool final) {
       {"node", request_.nodeName},
       {"meetingId", request_.meetingId},
       {"startedUtc", startedUtc_},
-      {"complete", final && allIsosFinalized(healths)},
+      {"complete", final && allIsosFinalized(healths) && released() && !journal_.failed()},
       {"epoch", Json::Object{
           {"note", "Every file's t=0 is this instant. steady100ns is the Windows QPC-based steady clock of this node; "
                    "startedUtc is the same instant on the wall clock, for aligning takes from several nodes."},
@@ -571,6 +572,8 @@ void IsoSession::writeManifest(bool final) {
   if (final) {
     manifest.emplace("stoppedUtc", stoppedUtc_);
     outcome.emplace("stopReason", stopReason_);
+    outcome.emplace("priorWorstFlushMs", static_cast<double>(journal_.worstFlushMs()));
+    if (journal_.failed()) outcome.emplace("journalWarning", journal_.writeFailed() ? "write-failed" : "flush-delayed");
     outcome.emplace("elapsedMs", static_cast<double>(elapsedAtStop_));
     if ((stopReason_ != "operator" && stopReason_ != "quit") ||
         static_cast<std::uint64_t>(elapsedAtStop_) < request_.plan.minutes * 60000)

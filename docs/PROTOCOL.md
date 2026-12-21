@@ -137,7 +137,8 @@ estimated or defaulted for display.
   collects take and slot warnings alongside the legacy singular fields.
 - After `record-stop`, `recording.streams` keeps the finished take's final
   health until the next take starts. The manifest sets `complete` only when all
-  writers finalized nonempty files. Check per-stream warnings for missing
+  writers finalized nonempty files, released ownership and the queued journal
+  writes finished without a reported fault. Check per-stream warnings for missing
   camera frames, lost packets or dropped frames even when complete.
   A silent guest alone does not cause a warning.
 - During recording, the node refreshes the disk estimate every five seconds.
@@ -360,7 +361,7 @@ The Windows node exclusively owns the take through a hidden `.take.lock` file. P
 
 The append-only `take.events.jsonl` contains schemaVersion 1, takeId, consecutive seq starting at 1, elapsedMs, type, optional slot and payload. Registration records relative names and intended slots. A started event supplies UTC. Checkpoints contain observations only. Binding and gap events mark changes. Stopping precedes closed or incomplete. An interrupted stream can have no terminal event.
 
-The manifest adds takeId and a versioned outcome with failedSlots, openGaps and verification. The final outcome includes elapsedMs and stopReason. File closure cannot certify playability. A timed-out command returns failure and phase incomplete. While busy is true keep routes locked and wait for ownership to end, even after receiving that reply.
+The manifest adds takeId and a versioned outcome with failedSlots, openGaps and verification. The final outcome includes elapsedMs, stopReason and priorWorstFlushMs. A journalWarning of flush-delayed or write-failed requires inspection. The terminal event records priorWorstFlushMs and priorSlowestSeq for earlier asynchronous writes. If the terminal write itself fails or exceeds two seconds, the node retains the pending entry and attempts to invalidate the manifest before releasing the lock. Inspect both records together. Only a complete manifest with a matching closed journal and valid prefix supports a closed classification. File closure cannot certify playability. A timed-out command returns failure and phase incomplete. While busy is true keep routes locked and wait for ownership to end, even after receiving that reply.
 
 ### Recovery discovery
 

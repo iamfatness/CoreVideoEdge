@@ -7,6 +7,7 @@
 #include <condition_variable>
 #include <deque>
 #include <filesystem>
+#include <functional>
 #include <mutex>
 #include <string>
 #include <thread>
@@ -26,7 +27,13 @@ class TakeJournal {
   bool open(const std::filesystem::path& index, const std::filesystem::path& dir,
             const std::string& id, rpc::Json::Object intended);
   bool post(const char* type, std::int64_t elapsedMs, rpc::Json::Object payload, int slot = 0);
-  bool finish(bool complete, std::int64_t elapsedMs, rpc::Json::Object payload);
+  // Storage worker only. Stop accepting events and join the queue before
+  // deciding the manifest outcome. Keep the lease until finish returns.
+  void drain();
+  bool finish(bool complete, std::int64_t elapsedMs, rpc::Json::Object payload,
+              const std::function<void()>& invalidateManifest = {});
+  [[nodiscard]] std::int64_t worstFlushMs() const { return (worstFlush100ns_.load() + 9999) / 10000; }
+  [[nodiscard]] bool writeFailed() const { return failed_.load(); }
   [[nodiscard]] bool failed() const { return failed_.load() || late_.load(); }
   [[nodiscard]] bool delayed() const;
 
@@ -38,6 +45,7 @@ class TakeJournal {
     int slot;
   };
   bool append(Event event);
+  void writeEvent(Event event);
   void run();
   void close();
   std::string id_;
@@ -45,7 +53,8 @@ class TakeJournal {
   HANDLE lock_ = INVALID_HANDLE_VALUE, file_ = INVALID_HANDLE_VALUE;
   std::uint64_t seq_ = 0;
   std::atomic<bool> failed_{false}, late_{false};
-  std::atomic<std::int64_t> writingSince_{0};
+  std::atomic<std::int64_t> writingSince_{0}, worstFlush100ns_{0};
+  std::uint64_t slowestSeq_ = 0;
   std::thread worker_;
   std::mutex mutex_;
   std::condition_variable cv_;

@@ -110,6 +110,24 @@ TEST(TakeJournal, JournalFailureKeepsPendingEntryDespiteCompletedFiles) {
   EXPECT_FALSE(f.owned());
 }
 
+TEST(TakeJournal, DrainsWhileLockedAndInvalidatesManifestOnTerminalWriteFailure) {
+  Fixture f;
+  TakeJournal journal;
+  ASSERT_TRUE(journal.open(f.index, f.dir, "aaaa", {}));
+  ASSERT_TRUE(journal.post("started", 0, {}));
+  journal.drain();
+  EXPECT_TRUE(f.owned());
+  EXPECT_FALSE(journal.post("checkpoint", 1000, {}));
+  bool invalidated = false;
+  EXPECT_FALSE(journal.finish(true, 2000, {{"oversized", std::string(66000, 'x')}}, [&] {
+    invalidated = f.owned() && journal.writeFailed();
+  }));
+  EXPECT_TRUE(invalidated);
+  EXPECT_FALSE(f.owned());
+  EXPECT_TRUE(fs::exists(f.index / "aaaa.json"));
+  EXPECT_FALSE(journal.finish(true, 2000, {}));
+}
+
 TEST(TakeJournal, ManifestCollisionPreservesBothExistingPaths) {
   Fixture f;
   const auto manifest = f.dir / "manifest.json";
