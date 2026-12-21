@@ -22,7 +22,7 @@
   </Window.KeyBindings>
 
   <Grid>
-  <Grid x:Name="Workspace" RowDefinitions="48,Auto,*">
+  <Grid x:Name="Workspace" RowDefinitions="48,Auto,Auto,*">
     <!-- ================================================= header -->
     <Border Grid.Row="0" Background="{StaticResource PanelBrush}" BorderBrush="{StaticResource HairlineBrush}" BorderThickness="0,0,0,1">
       <DockPanel Margin="16,0">
@@ -118,14 +118,6 @@
             </StackPanel>
           </Border>
 
-          <!-- REC tally: red fill + mono timer, only while actually recording. Solid, never blinking. -->
-          <Border Classes="pill" Background="{StaticResource RecBrush}" IsVisible="{Binding RecVisible}"
-                  AutomationProperties.Name="{Binding RecName}" AutomationProperties.LiveSetting="Assertive">
-            <StackPanel Orientation="Horizontal" Spacing="6">
-              <TextBlock Classes="tag" Text="REC" Foreground="{StaticResource OnRecBrush}" VerticalAlignment="Center" />
-              <TextBlock Classes="mono" Text="{Binding RecTimer}" Foreground="{StaticResource OnRecBrush}" FontWeight="SemiBold" VerticalAlignment="Center" />
-            </StackPanel>
-          </Border>
         </StackPanel>
       </DockPanel>
     </Border>
@@ -148,8 +140,31 @@
       </Grid>
     </Border>
 
+    <!-- Fixed height so health updates never shift a pointer target. -->
+    <Border Grid.Row="2" IsVisible="{Binding TakeVisible}" Background="{StaticResource PanelBrush}"
+            BorderBrush="{StaticResource HairlineBrush}" BorderThickness="0,0,0,1" Padding="16,0" Height="42">
+      <Grid ColumnDefinitions="112,88,146,*,Auto" VerticalAlignment="Center">
+          <!-- REC tally: red fill + mono timer, only while actually recording. Solid, never blinking. -->
+          <Border Grid.ColumnSpan="2" HorizontalAlignment="Left" VerticalAlignment="Center" Classes="pill" Background="{StaticResource RecBrush}" IsVisible="{Binding RecVisible}"
+                  AutomationProperties.Name="{Binding RecName}" AutomationProperties.LiveSetting="Assertive">
+            <StackPanel Orientation="Horizontal" Spacing="6">
+              <TextBlock Classes="tag" Text="REC" Foreground="{StaticResource OnRecBrush}" VerticalAlignment="Center" />
+              <TextBlock Classes="mono" Text="{Binding RecTimer}" Foreground="{StaticResource OnRecBrush}" FontWeight="SemiBold" VerticalAlignment="Center" />
+            </StackPanel>
+          </Border>
+        <TextBlock IsVisible="{Binding !RecVisible}" Classes="tag" Text="{Binding TakeLabel}" VerticalAlignment="Center" />
+        <TextBlock IsVisible="{Binding !RecVisible}" Grid.Column="1" Classes="mono" Text="{Binding RecTimer}" VerticalAlignment="Center" />
+        <TextBlock Grid.Column="2" Text="{Binding TakeCapacity}" VerticalAlignment="Center" />
+        <TextBlock Grid.Column="3" Classes.warn="{Binding WriterWarning}" Text="{Binding WriterStatus}"
+                   VerticalAlignment="Center" TextTrimming="CharacterEllipsis" ToolTip.Tip="{Binding WriterStatus}"
+                   AutomationProperties.LiveSetting="Polite" Margin="0,0,12,0" />
+        <Button Grid.Column="4" Classes="ghost" Content="View ISOs" Command="{Binding SelectScreenCommand}"
+                CommandParameter="Record" IsVisible="{Binding !IsRecord}" />
+      </Grid>
+    </Border>
+
     <!-- ================================================= screens -->
-    <Grid Grid.Row="2">
+    <Grid Grid.Row="3">
       <!-- node lost: values are removed, the reason is shown (the banner carries the recovery) -->
       <StackPanel IsVisible="{Binding !ScreensVisible}" HorizontalAlignment="Center" VerticalAlignment="Center" Spacing="8" MaxWidth="480">
         <c:Icon Width="20" Height="20" HorizontalAlignment="Center" Data="{StaticResource IconAlertCircle}" Foreground="{StaticResource ErrorTextBrush}" />

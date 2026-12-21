@@ -30,15 +30,16 @@ async function scenario(stage) {
     COREVIDEO_FAKE_NO_CHURN: '1', COREVIDEO_FAKE_ENGINE_FPS: '30', EDGE_LAB_STALL: stage,
     COREVIDEO_FAKE_ROOM_MOVE_AT_MS: stage === 'room' ? '6500' : '0' };
   delete env.EDGE_LAB_LONG;
+  const copying = stage === 'backup-readback';
   async function run(work) {
     const child = spawn(exe, ['--fake', '--config', config], {env, windowsHide:true, stdio:['pipe','pipe','pipe']});
     const exit = once(child, 'close');
-    const timer = setTimeout(() => child.kill(), 30000);
+    const timer = setTimeout(() => child.kill(), copying ? 60000 : 30000);
     let state, injected = false, tail = '';
     child.stderr.setEncoding('utf8');
     child.stderr.on('data', chunk => {
       tail = (tail + chunk).slice(-8192);
-      if (tail.includes('[lab] begin ' + stage + ' isolated')) injected = true;
+      if (tail.includes('[lab] begin ' + stage + (copying ? ' 10' : ' isolated'))) injected = true;
     });
     const client = new Control(child, s => {state = s;}, 12000);
     async function until(test) {
@@ -73,6 +74,35 @@ async function scenario(stage) {
       await until(s => s.recording.active && s.recording.elapsedMs >= 3000);
       if (stage === 'finalize') child.stdin.write('{"cmd":"record-stop","id":"interrupt"}\n');
     }
+    if (copying) {
+      assert.ok(env.COREVIDEO_FFMPEG_DIR, 'Set COREVIDEO_FFMPEG_DIR to the test tool directory');
+      await send('record-stop');
+      const original = join(root, readdirSync(root).find(n => n.startsWith('interrupted-')));
+      const before = await hashes(original);
+      const listing = await client.send('list-recovery', {root:original});
+      const take = listing.recovery.takes.find(t => t.directory === original);
+      assert.ok(take?.takeId);
+      const destination = mkdtempSync(join(root, 'handoff-'));
+      const task = await client.send('backup-take', {takeId:take.takeId, destination});
+      assert.ok(task.ok);
+      await until((s, blocked) => blocked && s.mediaJob?.status === 'copying');
+      assert.ok(readdirSync(destination).some(name => name.endsWith('.partial')));
+      const started = performance.now();
+      await send('record-start');
+      await until(s => s.recording.active && s.recording.takeId !== take.takeId);
+      const delay = performance.now() - started;
+      assert.ok(delay < 5000, 'take start waited for background work');
+      await until(s => s.mediaJob?.jobId === task.jobId && s.mediaJob.status === 'cancelled');
+      assert.deepEqual(readdirSync(destination), []);
+      await until(s => s.recording.active && s.recording.streams.length === 2 &&
+        s.recording.streams.every(f => f.videoFrames > 100 && !f.videoLost && !f.videoDropped && !f.audioLostPackets));
+      await send('record-stop');
+      assert.deepEqual(await hashes(original), before);
+      await send('quit');
+      child.stdin.end();
+      console.log('PASS new take in', Math.round(delay), 'ms during blocked backup readback, no publication or source change');
+      return;
+    }
     await until((s, blocked) => {
       takeId = s.recording.takeId;
       if (stage === 'room') return s.movingRooms && s.recording.active;
@@ -84,6 +114,7 @@ async function scenario(stage) {
     assert.ok(child.kill());
   });
 
+  if (copying) return;
   const original = join(root, readdirSync(root).find(name => name.startsWith('interrupted-')));
   const before = await hashes(original);
   assert.ok(before['take.events.jsonl']);
@@ -121,4 +152,5 @@ async function scenario(stage) {
   console.log('PASS', stage, 'two restarts, one pending take, original hashes unchanged');
 }
 
-for (const stage of ['open', 'capture', 'room', 'finalize']) await scenario(stage);
+if (process.argv.includes('--backup-preempt')) await scenario('backup-readback');
+else for (const stage of ['open', 'capture', 'room', 'finalize']) await scenario(stage);

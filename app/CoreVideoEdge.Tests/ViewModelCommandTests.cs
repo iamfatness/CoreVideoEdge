@@ -686,6 +686,33 @@ public sealed class ViewModelCommandTests
     }
 
     [Fact]
+    public void TakeStripTracksWorstWriterAcrossTabsAndRetiresStaleState()
+    {
+        var (vm, _, clock) = Make();
+        const string live = """
+            {"recording":{"active":true,"takeId":"abc","elapsedMs":6123,"phase":"recording","remainingSeconds":601,
+             "streams":[{"slot":1,"state":"recording","msSinceVideo":3500},
+                        {"slot":2,"state":"recording","writerHeartbeatMs":6000}]}}
+            """;
+        vm.Apply(EdgeState.Parse(live));
+        Assert.True(vm.TakeVisible);
+        Assert.Equal("10 usable min", vm.TakeCapacity);
+        Assert.Contains("S2 writer stalled at 00:00:06", vm.WriterStatus);
+        vm.SelectedScreen = Screen.Monitor;
+        vm.Apply(EdgeState.Parse(live.Replace("6123","8123")));
+        Assert.Contains("00:00:06", vm.WriterStatus);
+        vm.Apply(EdgeState.Parse(live.Replace("6000","100")));
+        Assert.Contains("S1 input stalled", vm.WriterStatus);
+        vm.Apply(EdgeState.Parse("""{"recording":{"phase":"stopping","active":true}}"""));
+        Assert.True(vm.TakeVisible);
+        Assert.False(vm.RecVisible);
+        Assert.Equal("FINALIZING", vm.TakeLabel);
+        clock.Now += TimeSpan.FromSeconds(11);
+        vm.Tick();
+        Assert.False(vm.TakeVisible);
+    }
+
+    [Fact]
     public void HeaderShowsOnlyWhatTheNodeReported()
     {
         var (vm, _, clock) = Make();

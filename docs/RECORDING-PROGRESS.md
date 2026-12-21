@@ -163,7 +163,9 @@ The revised relay build passed 148 native and 207 managed tests. Two sources ove
 
 - Hosted Windows and CodeQL passed at f18c086. A local SDK build passed 147 native and 206 managed tests. Copy fixtures verify a known SHA-256 value, an identical existing file, corrupt data, a hard link, cancellation and a different existing report.
 - With two synthetic 720p30 ISOs over 10 seconds, --plan-test --recover-test journaled a named marker with UTC and offset, refused an obsolete take and invalid labels, decoded both tracks, remuxed recovery copies and independently checked hashes on a separate byte copy. Report rows matched original hashes and input dimensions. The retry was idempotent. A deliberate mismatch preserved the conflicting bytes, withheld the report and left both originals unchanged. The target was on the same volume. No independent backup is claimed.
-- Retry continues at file boundaries. Keep secondary disk loss, capture during a copy, independent power and recorder, Pro offsets and drift and actual editing application acceptance open.
+- Retry continues at file boundaries. Keep secondary disk loss, independent power and recorder, Pro offsets and drift and actual editing application acceptance open.
+
+An SDK-free isolated node held backup readback for ten seconds with a partial file open. A new synthetic two-source take began in 630 ms. The old job returned cancelled, removed its temporary file and published neither a file nor a report. Both new writers advanced without reported loss and all hashes in the prior take were unchanged. Repeat with a secondary drive disconnect. The new cross-tab strip displays the current phase, timer, usable minutes and highest-priority writer issue with the first observed time. Verify its operation in the installed app.
 
 ## 11 · Support export
 

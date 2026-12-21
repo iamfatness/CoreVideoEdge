@@ -279,7 +279,11 @@ sign-in by whichever app signed in last): Edge belongs on its own machine, and
 the uninstaller removes the key only while it points at the Edge install.
 
 Ninja single-config: `build\bin\*.exe` is always the build you just made. The
-app renders screens without a window:
+persistent strip owns the REC tally and switches to FINALIZING during stop.
+Use the smallest supported window to check the whole strip while changing tabs.
+Run the isolated recovery lab with --backup-preempt to hold copy readback
+while a new synthetic take starts. The lab needs COREVIDEO_FFMPEG_DIR.
+The app renders screens without a window:
 `CoreVideoEdge.exe --screenshot <state.json> <screen> <out.png> [--preview-dir <dir>]`
 (state lines and preview copies from `scripts/capture-ui-fixtures.mjs`; all of
 `docs/screenshots` from `scripts/render-screenshots.ps1`). Look at every

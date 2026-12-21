@@ -1,6 +1,9 @@
 #include "edge/VerifiedCopy.h"
 #include "edge/RecoveryCatalog.h"
 
+#ifdef EDGE_STALL_LAB
+#include "Stall.h"
+#endif
 #include <windows.h>
 #include <bcrypt.h>
 #include <winioctl.h>
@@ -112,6 +115,9 @@ CopyResult verifiedCopy(const fs::path& source, const fs::path& target, const st
   auto original = Hash{}.run(input.h, cancel, existing ? INVALID_HANDLE_VALUE : output.h);
   if (original.empty() || (!existing && !FlushFileBuffers(output.h)))
     return {cancel ? "cancelled" : "copy-failed", {}};
+#ifdef EDGE_STALL_LAB
+  if (!existing) lab::block("backup-readback", 2);
+#endif
   auto reread = Hash{}.run(output.h, cancel);
   if (cancel) return {"cancelled", {}};
   if (reread.empty() || original != reread) return {"hash-mismatch", original};
