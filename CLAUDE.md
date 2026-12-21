@@ -5,6 +5,10 @@ file in the same change as any substantive work.
 
 ## Scope
 
+- The miniaudio CI check compares the 29 original locations in
+  docs/RECORDING-PROGRESS.md with the candidate under one pinned CodeQL
+  query. Keep the baseline immutable. Verify alert closure on main separately.
+
 - Export only an explicit preview of SupportSnapshot. Test the archive with
   seeded private fields. Never attach node logs, configurations or take reports.
 
