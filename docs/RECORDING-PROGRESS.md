@@ -133,6 +133,12 @@ The SDK build passed 158 native and 212 managed tests. The isolated journal dril
 - Missing tools, an unlisted ID, a stale cancellation, a destination inside the original take, an existing destination file, an audio-only file and unreadable media were rejected or labeled partial as applicable. Cancellation and retry tests preserved original hashes. The isolated lab with --copy-full injected a short write and a disk-full error and left no published or partial output. All four interruption windows still passed.
 - Keep a physical disconnect, application restart with an operator, and editor acceptance open. No FFmpeg binaries are included. A separate verified backup and a second recorder are still required for handoff and redundancy.
 
+### Verification of the retained hour
+
+A fresh 854d688 node discovered the earlier pending hour once, as incomplete. In-app verification reported a partial first video after 62,011 frames and 2,066.998167 seconds. Its audio and both second-file tracks verified. Direct FFmpeg framecrc replay with the same decoding arguments reached the end without errors. The old result lacks the reason for stopping. Record a fixed failure code alongside observed endpoints, retaining the existing timeout, error and completeness rules.
+
+The diagnostic build passed 159 native and 212 managed tests. On retry both files verified with 108,002 video frames and 168,751 audio frames each. Two fresh processes each discovered the pending take exactly once as incomplete. All original SHA-256 hashes matched before and after verification. The cause of the first partial result remains unconfirmed. A successful decode does not change the journal outcome.
+
 ## 07 · Guest confirmation and isolation
 
 - Hosted Windows and all three CodeQL checks passed at aa8afac. The local SDK build with rebind passed 145 native, 204 managed and seven harness tests. The isolated lab passed four interruption windows and injected disk-full. Tests cover duplicate names, persistent ID conflict, a rename, an obsolete roster, a stale take, an assigned guest and cancellation. Comms tests exercise losing a recipient, role or virtual microphone and dropping local key renewals during a room move.
@@ -259,6 +265,12 @@ The [48a952f hosted run](https://github.com/iamfatness/CoreVideoEdge/actions/run
 During a gap the one-second heartbeat could submit 30 or 60 grid frames consecutively. Advance fixed-rate video at 100 ms intervals, sample backlog during repeats and defer heartbeat work at the writer limit. Retain the one-second variable-rate heartbeat. Check both fixed rates with software encoding and rerun the room transition with the existing limits.
 
 A second check covers a four-second camera gap followed by one late frame and no audio. A returning camera and final grid fill previously bypassed the cap inside a batch. Stop now supplies missing audio first and waits up to two seconds for queue space before reporting incomplete video. Live arrivals can be dropped and counted at capacity. A successful stop must still contain every scheduled sample. The hard writer bound and the stricter qualification threshold are separate.
+
+### Retests at 854d688
+
+[Windows CI](https://github.com/iamfatness/CoreVideoEdge/actions/runs/50897837463) passed 158 native, 212 managed and 13 validator tests. Both room files contained ten paired slates, 12.1 ms worst skew and seven queued samples each. The delayed journal, emergency shutdown and recovery checks passed. [PR CodeQL](https://github.com/iamfatness/CoreVideoEdge/actions/runs/50897826666) returned zero results in all three languages. Targeted original and candidate header results were 29 and zero. All original alert coordinates still matched open alerts on main.
+
+The local SDK build passed the same suites and NuGet audit. All five baseline scenarios passed. The 60-second eight-source run measured 4.2 ms worst paired skew. Three hardware room files measured 8.2 ms, two software room files 5.6 ms and four 60-to-30 files 2.4 ms. Failed manifest recovery passed. Three interrupted files had at least 15.36 s of playable media after 16 s. Separate 60-second eight-ISO runs with eight local receivers measured 12.3 ms worst skew for encrypted CPU SRT and 3.0 ms for NDI. Both retained all 30 slates and all receivers through stop with zero unexpected disconnect samples. These synthetic profiles do not qualify a full production show or automatic eight-way SRT.
 
 ## 10 · Handoff
 

@@ -15,6 +15,7 @@ struct TrackResult {
   bool decoded = false;
   rpc::Json descriptor;
   std::int64_t startUs = 0;
+  std::string failure;  // fixed diagnostic code only, never tool output
 };
 
 struct MediaResult {

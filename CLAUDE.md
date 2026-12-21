@@ -5,6 +5,10 @@ file in the same change as any substantive work.
 
 ## Scope
 
+- Preserve observed frame counts and endpoints on partial verification.
+  Report only fixed failure codes. Do not retain decoder output, file paths
+  or command lines in failure details. Test long files as well as short clips.
+
 - Drain the journal before sealing the manifest. A flush over two seconds
   keeps the take pending even when every ISO finalized. Use the isolated
   journal drill to check the manifest, terminal event and local index together.

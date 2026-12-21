@@ -34,7 +34,8 @@ using Consumer = std::function<bool(const char*, size_t)>;
 // No shell, no inherited meeting environment, and no output in support
 // logs. Discard diagnostic contents but fail a decode on any error bytes.
 bool run(const fs::path& exe, const std::wstring& args, const std::atomic<bool>& cancel,
-         const Consumer& consume, bool quick = false) {
+         const Consumer& consume, bool quick = false, std::string* failure = nullptr) {
+  if (failure) *failure = cancel ? "cancelled" : "launch";
   if (cancel || exe.empty()) return false;
   SECURITY_ATTRIBUTES inherit{sizeof(SECURITY_ATTRIBUTES), nullptr, TRUE};
   Handle job, reader, writer, errors, diagnostics, input, process, thread;
@@ -89,25 +90,36 @@ bool run(const fs::path& exe, const std::wstring& args, const std::atomic<bool>&
   auto progress = start;
   const auto deadline = start + (quick ? 15s : 12h);
   std::array<char, 65536> buffer{};
-  while (!cancel && Clock::now() < deadline && Clock::now() - progress < 45s) {
+  const char* reason = "pipe";
+  for (;;) {
+    if (cancel) { reason = "cancelled"; break; }
+    const auto now = Clock::now();
+    if (now >= deadline) { reason = "deadline"; break; }
+    if (now - progress >= 45s) { reason = "no-progress"; break; }
     const auto done = WaitForSingleObject(process.h, 0);
-    if (done == WAIT_FAILED) break;
+    if (done == WAIT_FAILED) { reason = "wait"; break; }
     DWORD errorBytes = 0, available = 0;
-    if (PeekNamedPipe(errors.h, nullptr, 0, nullptr, &errorBytes, nullptr) && errorBytes) break;
+    if (!PeekNamedPipe(errors.h, nullptr, 0, nullptr, &errorBytes, nullptr) &&
+        GetLastError() != ERROR_BROKEN_PIPE) break;
+    if (errorBytes) { reason = "decoder-error"; break; }
     if (!PeekNamedPipe(reader.h, nullptr, 0, nullptr, &available, nullptr) &&
         GetLastError() != ERROR_BROKEN_PIPE) break;
     if (available) {
       DWORD n = 0;
       if (!ReadFile(reader.h, buffer.data(), std::min<DWORD>(available, static_cast<DWORD>(buffer.size())), &n,
-                    nullptr) || !n || !consume(buffer.data(), n)) break;
+                    nullptr) || !n) break;
+      if (!consume(buffer.data(), n)) { reason = "invalid-output"; break; }
       progress = Clock::now();
     } else if (done == WAIT_OBJECT_0) {
       DWORD exit = 1;
-      return GetExitCodeProcess(process.h, &exit) && exit == 0 && !cancel;
+      const bool ok = GetExitCodeProcess(process.h, &exit) && exit == 0 && !cancel;
+      if (failure) *failure = ok ? "" : cancel ? "cancelled" : "decoder-exit";
+      return ok;
     } else {
       WaitForSingleObject(process.h, 2);
     }
   }
+  if (failure) *failure = reason;
   TerminateJobObject(job.h, 1);
   WaitForSingleObject(process.h, 2000);
   return false;
@@ -202,8 +214,11 @@ MediaResult MediaTools::decode(const fs::path& path) const {
         L"-map 0:" + std::to_wstring(t.index) + L" -enc_time_base demux ";
     if (kind == "video") command += L"-fps_mode passthrough -c:v wrapped_avframe ";
     t.decoded = run(ffmpeg_, command + L"-f framecrc pipe:1", cancel_,
-        [&](const char* data, size_t n) { return frames.push(data, n); }) &&
-        frames.line.empty() && t.frames > 0 && t.endpointUs > 0;
+        [&](const char* data, size_t n) { return frames.push(data, n); }, false, &t.failure);
+    if (t.decoded && (!frames.line.empty() || !t.frames || t.endpointUs <= 0)) {
+      t.decoded = false;
+      t.failure = frames.line.empty() ? "no-frames" : "truncated-output";
+    }
     result.tracks.push_back(std::move(t));
   }
   return result;
@@ -260,6 +275,7 @@ Json MediaResult::summary() const {
   Json::Array items;
   for (const auto& t : tracks) {
     Json::Object track{{"format", t.descriptor}, {"decoded", t.decoded}, {"frames", static_cast<double>(t.frames)}};
+    if (!t.decoded && !t.failure.empty()) track.emplace("failure", t.failure);
     if (t.frames && t.endpointUs >= 0) {
       track.emplace("startUs", static_cast<double>(t.startUs));
       track.emplace("endpointUs", static_cast<double>(t.endpointUs));

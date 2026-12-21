@@ -37,6 +37,20 @@ TEST(MediaTools, DurationUsesFirstPresentationTimeAndOmitsUnknownMeasurements) {
   EXPECT_FALSE(tracks.back().get("durationUs"));
 }
 
+TEST(MediaTools, PartialDecodeReportsTheReasonAndTheObservedPrefix) {
+  MediaResult result;
+  result.tracks.push_back({0, "video", "h264", 2066998167, 62011, false});
+  result.tracks.back().failure = "invalid-output";
+  result.tracks.push_back({1, "audio", "aac", 3600021333LL, 168751, true});
+  EXPECT_FALSE(result.verified());
+  const auto summary = result.summary();
+  const auto& tracks = summary.get("tracks")->asArray();
+  EXPECT_EQ(tracks.front().getString("failure"), std::string("invalid-output"));
+  EXPECT_EQ(tracks.front().getNumber("frames"), 62011);
+  EXPECT_EQ(tracks.front().getNumber("endpointUs"), 2066998167);
+  EXPECT_FALSE(tracks.back().get("failure"));
+}
+
 TEST(MediaTools, MissingOrCancelledToolDoesNotPass) {
   std::atomic<bool> cancelled{false};
   MediaTools tools(cancelled);
