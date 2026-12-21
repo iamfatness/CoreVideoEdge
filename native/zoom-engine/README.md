@@ -137,6 +137,8 @@ differ between the apps; only the Comms hooks (delta 7) must match.
    `COREVIDEO_FAKE_ROOM_MOVE_AT_MS=T` moves the fake into a breakout room T ms
    after the first join and back after `COREVIDEO_FAKE_ROOM_MOVE_MS` (default
    4000), reporting the SDK's meeting_status sequence. Default off.
+   The optional fake-engine log records time since the last slate and
+   pending burst count when a move discards the synthetic media bindings.
 
 5. **Subscribe outcome lines** (`fake/fake-engine.cpp`). Each video `subscribe`
    emits `{"cmd":"debug","stage":"video_subscribe",...,"code":0,"resolution":N}`

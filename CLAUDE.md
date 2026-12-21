@@ -25,6 +25,10 @@ file in the same change as any substantive work.
   as queued until journaled. Keep take-report.json private. A hash match alone
   cannot qualify a backup recorder.
 
+- Schedule ordinary synthetic room moves between claps. Use --room-move
+  --room-move-at-ms 15985 to stress the cut itself. Keep split pairs
+  reported as failures and compare the fake fixture log with the gap times.
+
 - Test late-space, reserve and reserve-manifest only with
   scripts/stall-lab.mjs and --isolated. They simulate capacity readings
   without changing a real drive. Keep physical drive tests separate.

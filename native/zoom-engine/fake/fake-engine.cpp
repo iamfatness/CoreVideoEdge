@@ -85,6 +85,8 @@
 static void diag(const std::string& line) {
     const char* path = std::getenv("COREVIDEO_FAKE_ENGINE_LOG");
     if (!path || !*path) return;
+    static std::mutex logMutex;
+    std::lock_guard<std::mutex> lock(logMutex);
     std::ofstream out(path, std::ios::app);
     if (out) out << line << "\n";
 }
@@ -814,7 +816,21 @@ static void fake_forget_media_locked() {
 static void fake_room_move(int status, std::vector<Participant> roster) {
     EngineIpc::write(R"({"cmd":"debug","stage":"meeting_status","status":)" + std::to_string(status) +
                      R"(,"result":0})");
-    { std::lock_guard<std::mutex> lk(g_mtx); fake_forget_media_locked(); g_joined = false; }
+    {
+        std::lock_guard<std::mutex> lk(g_mtx);
+        const auto since = std::chrono::duration_cast<std::chrono::microseconds>(
+            std::chrono::steady_clock::now() - g_clapInstant).count();
+        size_t pending = 0, notStarted = 0;
+        for (const auto& entry : g_audioTargets) {
+            if (entry.second.clapPending || entry.second.clapSamplesRemaining > 0) ++pending;
+            if (entry.second.clapPending) ++notStarted;
+        }
+        fake_forget_media_locked();
+        g_joined = false;
+        diag("room-slate status=" + std::to_string(status) + " since_us=" +
+             std::to_string(since) + " pending=" + std::to_string(pending) +
+             " not_started=" + std::to_string(notStarted));
+    }
     EngineIpc::write(R"({"cmd":"raw_media_status","active":false,"reason":"meeting_left"})");
     EngineIpc::write(R"({"cmd":"left"})");
     std::this_thread::sleep_for(std::chrono::milliseconds(600));

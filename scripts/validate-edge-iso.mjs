@@ -21,7 +21,7 @@ import { rehearsalProfile, matchesRehearsal } from './lib/rehearsal-profile.mjs'
 import { monitor } from './lib/recording-resources.mjs';
 import { createHash } from 'node:crypto';
 import { startReceivers } from './lib/relay-rehearsal.mjs';
-import { audioSlates, videoSlates, compareSlates, flashPictures } from './lib/slate-analysis.mjs';
+import { roomMoveTime, audioSlates, videoSlates, compareSlates, flashPictures } from './lib/slate-analysis.mjs';
 import { checkRecovery } from './lib/check-recovery.mjs';
 import { spawn } from 'node:child_process';
 import { setTimeout as delay } from 'node:timers/promises';
@@ -80,7 +80,8 @@ const planTest = rehearsal || (fake && args['plan-test'] === 'true');
 const recoverTest = args['recover-test'] === 'true';
 if (recoverTest && !fake) throw new Error('Use recovery drills with synthetic inputs only.');
 const roomStayMs = 4000;
-const roomMoveAtMs = 6000 + Math.round(seconds * 400);  // after join; lands inside the take
+if (args['room-move-at-ms'] && (!fake || !roomMove)) throw Error('Use --room-move-at-ms only with synthetic room moves');
+const roomMoveAtMs = roomMove ? roomMoveTime(seconds, args['room-move-at-ms']) : undefined;
 const feeds = args.feeds ? String(args.feeds) : '';  // ndi | srt: live feeds to Pro, verified by a receiver
 const concurrent = args.concurrent === 'true';
 const srtSoftware = args['srt-software'] === 'true';
@@ -128,7 +129,7 @@ let resources, storage, sampler, encoders, cycles, slateEvidence, testedProfile;
 function saveReport() {
   writeFileSync(join(outDir, 'results.json'), JSON.stringify({
     schemaVersion: 1, startedUtc, endedUtc: new Date().toISOString(), engine,
-    profile: { wantSources, seconds, fps, silent, roomMove, crashNode, failManifest, feeds, concurrent, srtSoftware, cycle, formatHeight, formatFps },
+    profile: { wantSources, seconds, fps, silent, roomMove, roomMoveAtMs, crashNode, failManifest, feeds, concurrent, srtSoftware, cycle, formatHeight, formatFps },
     rehearsal, rehearsalProfile:testedProfile, software, bitrate, minutes, storage, encoders, resources, cycles, slateEvidence,
     tools, checks, passed: failures.length === 0,
   }, null, 2) + '\n');
@@ -239,6 +240,7 @@ if (fake) {
   env.COREVIDEO_FAKE_ENGINE_FPS = String(fps);
   env.COREVIDEO_FAKE_SILENT_PARTICIPANTS = String(silent);
   if (roomMove) {
+    env.COREVIDEO_FAKE_ENGINE_LOG = join(outDir, 'fixture.log');
     env.COREVIDEO_FAKE_ROOM_MOVE_AT_MS = String(roomMoveAtMs);
     env.COREVIDEO_FAKE_ROOM_MOVE_MS = String(roomStayMs);
   }
@@ -697,6 +699,17 @@ async function main() {
       }
     }
     const metrics = compareSlates(tracks, takeSeconds, gaps);
+    if (fake && roomMove) {
+      const fixture = join(outDir, 'fixture.log');
+      if (existsSync(fixture) && statSync(fixture).size <= 4 * 1024 * 1024) {
+        metrics.boundaries = [...readFileSync(fixture, 'utf8').matchAll(
+          /^room-slate status=(14|15) since_us=(\d+) pending=(\d+) not_started=(\d+)\r?$/gm)]
+          .map(([,status, since, pending, notStarted]) => ({
+            status:Number(status), sinceUs:Number(since), pending:Number(pending), notStarted:Number(notStarted),
+          }));
+      }
+      metrics.gaps = gaps;
+    }
     // No guest names, paths or raw samples in hosted artifacts. Retain all
     // timing pairs for short fixtures and representative events on long runs.
     const sample = values => values.length <= 40 ? values

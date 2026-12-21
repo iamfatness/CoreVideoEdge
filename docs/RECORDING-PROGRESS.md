@@ -226,6 +226,16 @@ A separate eight-source CPU SRT rehearsal failed before capture. The storage che
 
 The CPU SRT retry used another directory on the same volume outside the synced workspace with no concurrent build. The 30.001 s write probe missed zero deadlines and the worst flush was 9.329 ms. Neither the destination nor concurrent build can be isolated as the cause of the first failure. Eight loopback libx264 feeds and eight 1080p30 hardware writers sustained 60 s with three silent participants. No relay audio frames were discarded and no sender frames skipped. All 30 slates were present. Worst skew was 29.1 ms, worst spread 8.8 ms and end spread zero. Twelve samples measured peak process private bytes of 232,161,280. This evidence covers only synthetic loopback reception.
 
+### 1080p cycles and room transitions
+
+At ac1957f the regular build passed 30 two-source 1080p30 cycles. Private bytes rose 3,612,672 to 3,854,336 (+6.7 percent). All idle samples had 130 handles. Both files decoded on every cycle. [Windows CI](https://github.com/iamfatness/CoreVideoEdge/actions/runs/50883007778) and [CodeQL](https://github.com/iamfatness/CoreVideoEdge/actions/runs/50882996945) passed. All 29 main alerts matched the inventory. No other open GitHub issues, Dependabot alerts, secret scanning alerts or repository advisories were returned.
+
+Four baseline cases passed first try. Eight sources with three silent had 2.1 ms maximum absolute A/V skew, 4.3 ms camera spread and 21 ms file-end spread. Four 60 fps sources converted to 720p30 had 6.6 ms worst skew. Two sources with failed manifest replacement passed recovery and three interrupted recordings recovered 15.40 s on both tracks out of 16.00 s.
+
+The 25 s room case **failed** at the 16,000 ms trigger. All three flashes about 33 ms before the move lacked audio. The retry passed. The first run had no source emission trace. A separate 15,985 ms trigger reproduced three missing claps. The fake engine logged three flashes, then cleared all three pending bursts 18.019 ms later before logging any matching audio. The validator must count those missing pairs. Reproducing the timing does not prove the cause of the first failure or qualify a live room move.
+
+The routine fixture now triggers between two-second marks. The instrumented 17,000 ms case passed all ten pairs with 21.1 ms worst skew and 1.4 ms camera spread. Keep an explicit --room-move-at-ms option for diagnostic cuts, preserve per-track observations and retain pending and not-started counts at each room boundary. Review the private fixture log if counts are unavailable. Never wait to release real room media to finish a test pulse.
+
 ## 10 · Handoff
 
 - Hosted Windows and CodeQL passed at f18c086. A local SDK build passed 147 native and 206 managed tests. Copy fixtures verify a known SHA-256 value, an identical existing file, corrupt data, a hard link, cancellation and a different existing report.

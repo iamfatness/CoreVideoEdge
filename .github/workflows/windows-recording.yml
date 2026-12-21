@@ -72,6 +72,8 @@ jobs:
           dotnet restore app/CoreVideoEdge.sln -p:Platform=x64 -p:NuGetAuditMode=all '-warnaserror:NU1900,NU1901,NU1902,NU1903,NU1904'
       - name: Smoke test a synthetic recording
         run: node scripts/validate-edge-iso.mjs --sources 1 --seconds 10 --format 720/30 --recover-test --plan-test --out build/qa
+      - name: Check synthetic room confirmation and every paired slate
+        run: node scripts/validate-edge-iso.mjs --sources 2 --seconds 25 --format 720/30 --room-move --out build/qa
       - name: Test release asset validation with dummy files
         run: ./scripts/tests/beta-assets.ps1
       - name: Exercise NSIS on this disposable runner with SDK-free fixtures

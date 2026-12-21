@@ -1,3 +1,11 @@
+// Place a routine synthetic move halfway between two-second emissions.
+// Keep the exact boundary available as a separate loss diagnostic.
+export function roomMoveTime(seconds, explicitMs) {
+  const value = explicitMs === undefined ? 7000 + Math.floor(seconds / 5) * 2000 : Number(explicitMs);
+  if (!Number.isSafeInteger(value) || value < 1) throw Error('Invalid synthetic room move time');
+  return value;
+}
+
 import { spawn } from 'node:child_process';
 import { createInterface } from 'node:readline';
 

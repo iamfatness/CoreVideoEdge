@@ -1,7 +1,7 @@
 import { rehearsalProfile, matchesRehearsal } from '../lib/rehearsal-profile.mjs';
 import { evaluatePairedSlates } from '../lib/paired-slates.mjs';
 import { growth } from '../lib/recording-resources.mjs';
-import { compareSlates, flashDetector, flashPictures } from '../lib/slate-analysis.mjs';
+import { roomMoveTime, compareSlates, flashDetector, flashPictures } from '../lib/slate-analysis.mjs';
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { spawn } from 'node:child_process';
@@ -77,6 +77,15 @@ test('a converted flash survives a grid collision, without merging separate puls
   detector.observe(1.13, 235);
   assert.deepEqual(detector.times, [1,1.10]);
   assert.ok(compareSlates([{video:detector.times, audio:[1]}], 1.2).extra > 0);
+});
+
+test('routine moves avoid the clap boundary and exact-timing drills preserve missing events', () => {
+  for (let duration = 20; duration <= 60; ++duration)
+    assert.equal(roomMoveTime(duration) % 2000, 1000);
+  assert.equal(roomMoveTime(25, '16000'), 16000);
+  assert.throws(() => roomMoveTime(25, 'NaN'));
+  const cut = {video:[1,3,5,11,13], audio:[1,3,11,13]};
+  assert.equal(compareSlates([cut], 14, [[5.03,10.5]]).missing, 1);
 });
 
 test('slate comparison counts missing, extra and late events throughout the take', () => {
