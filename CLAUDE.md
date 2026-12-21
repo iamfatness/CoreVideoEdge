@@ -5,6 +5,10 @@ file in the same change as any substantive work.
 
 ## Scope
 
+- Keep ordinary talkback release distinct from control loss. End transmission
+  before waiting for media on quit, leave or EOF. Test take transitions in
+  `TakeLifecycleTest.cpp` with injected monotonic times and stale events.
+
 - See `docs/WRITER-ISOLATION.md` for the fake-only writer experiment.
   Use `scripts/build-stall-lab.ps1` in its separate build directories.
   Measure the memory cost of all helpers together during qualification.

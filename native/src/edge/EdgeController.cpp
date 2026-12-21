@@ -67,6 +67,7 @@ EdgeController::EdgeController(EdgeOptions options, Output output)
 }
 
 EdgeController::~EdgeController() {
+  endTransmission();
   if (session_.active()) session_.stop();
   preview_.stop();
   feeds_.stopAll();
@@ -101,17 +102,14 @@ int EdgeController::run() {
     for (auto& item : batch) {
       if (auto* command = std::get_if<Command>(&item)) handleCommand(command->line);
       else if (auto* notice = std::get_if<EngineNotice>(&item)) handleNotice(*notice);
-      else quit_ = true;  // end of input: the parent is gone
+      else { endTransmission(); quit_ = true; }  // parent EOF
       if (quit_) break;
     }
+    if (quit_) break;
     tick();
     publishState();
   }
   if (session_.active()) stopTake("Edge is shutting down.");
-  // The control client is gone (quit, or stdin closed because the app died):
-  // nobody can release a held talk key any more. Release them before the
-  // engine is asked to quit (it tears talkback down anyway; this is first).
-  if (engine_.running()) (void)engine_.send(R"({"cmd":"comms_release_all"})");
   engine_.stop();
   publishState(true);
   return 0;
@@ -176,6 +174,7 @@ void EdgeController::handleCommand(const std::string& line) {
   } else if (isCommsVerb(cmd)) {
     error = cmdComms(cmd, c);
   } else if (cmd == "quit") {
+    endTransmission();
     quit_ = true;
   } else {
     error = "Unknown command: " + cmd;
@@ -243,6 +242,7 @@ std::string EdgeController::cmdJoin(const Json& c) {
 }
 
 std::string EdgeController::cmdLeave() {
+  endTransmission();
   movingRooms_ = awaitingArrival_ = false;
   if (phase_ == Phase::Idle) return {};
   if (session_.active()) stopTake("Stopped because the node left the meeting.");
@@ -400,6 +400,7 @@ void EdgeController::stopTake(const std::string& reason) {
 // ---------------------------------------------------------------------------
 
 void EdgeController::fail(const std::string& message) {
+  endTransmission();
   movingRooms_ = awaitingArrival_ = false;
   core::nativeLogf("[edge] failed: %s\n", message.c_str());
   lastError_ = message;
@@ -413,6 +414,16 @@ void EdgeController::fail(const std::string& message) {
   book_.clear();
   zoomGrant_.clear();
   markDirty();
+}
+
+void EdgeController::endTransmission() {
+  if (!engine_.running()) return;
+  for (const auto* line : kEndTransmission) {
+    if (!engine_.send(line)) {
+      stopEngine();
+      return;
+    }
+  }
 }
 
 void EdgeController::stopEngine() {
@@ -593,6 +604,7 @@ void EdgeController::handleNotice(const EngineNotice& notice) {
         break;
       }
       movingRooms_ = awaitingArrival_ = false;
+      endTransmission();
       if (session_.active()) stopTake("Stopped because the meeting ended or this node was removed.");
       // A failed join is followed by `left`; keep the engine's specific reason
       // (live 2026-11-09: "does not admit anonymous apps" was overwritten).
@@ -696,6 +708,7 @@ void EdgeController::tick() {
   } else if (awaitingArrival_ && now - movingSince_ > kRoomMoveTimeout) {
     // Left for a room move but never arrived anywhere: it was a real leave.
     movingRooms_ = awaitingArrival_ = false;
+    endTransmission();
     if (session_.active()) stopTake("Stopped because the node never arrived in the new room.");
     lastError_ = "Zoom moved this node but it never arrived in a room.";
     phase_ = Phase::Idle;

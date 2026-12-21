@@ -35,7 +35,7 @@ Every command may carry an `"id"`; the reply echoes it:
 | `set-feeds` | `mode` (`off`/`ndi`/`srt`), `srtHost`, `srtBasePort` (10000), `srtLatencyMs` (120), `srtPassphrase` | Live feeds of every routed slot to CoreVideo Pro. NDI source `CoreVideo Edge <node> S<n>`; SRT caller to `srtHost:srtBasePort+n-1` (Pro's SRT input listeners). The passphrase is never logged or published. Refused with the reason when the NDI runtime or FFmpeg is missing. |
 | `set-record-format` | `height` (1080 or 720) | 16:9 at that height. Not while recording. The frame rate is per slot (`set-fps`); a non-zero `fps` here is refused. Constant 30/60 snaps every frame to the grid; repeats and skips are counted. |
 | `comms-key` | `slot` (0..15) + `on`, or `all:true` + `on` (ALL CALL); optional `leaseMs` (0..60000) | Talkback: hold a channel's talk key. With `leaseMs` the hold drops by itself unless re-sent within that time (re-send while held). See [Comms](#comms-zoom-talkback). |
-| `comms-release-all` | | Every held key and ALL CALL up; latches stay. Never refused. Also sent by the node itself before it quits. |
+| `comms-release-all` | | Every held key and ALL CALL up; latches stay. Never refused. Shutdown also clears latches. |
 | `comms-private` | `on` (bool) | Mic mode shared with CoreVideo Pro ("Private comms"). Edge always joins capture-only, so it is always private: accepted, changes nothing, state reports `private: true`. Turning it off is never refused. |
 | `comms-latch` | same two shapes as `comms-key` | Latch a channel (or every channel) keyed. |
 | `comms-assign` | `slot` (0..15), `participantId`, `on` | Put a person on / take them off a talkback channel. |
@@ -231,7 +231,9 @@ while something changed; the node publishes it with its normal state cadence.
 
 A held key ends when the app releases it, when its `leaseMs` runs out, or when
 the node's control client goes away: stdin closing (the app quit or died)
-quits the node, which sends `comms_release_all` and then stops the engine.
+makes the node clear all latches, release held keys and turn off the test tone
+before waiting for recording to finish. Quit and leave use the same sequence.
+Ordinary key release continues to preserve latches.
 
 **The station's microphone.** Comms opens this node's meeting mic (talkback
 is silent while it is muted) only behind a never-fed virtual mic, so the room

@@ -82,6 +82,7 @@ class EdgeController {
   void resubscribeAll();
 
   void fail(const std::string& message);
+  void endTransmission();
   void stopEngine();
   void applyActions(const std::vector<SubscriptionAction>& actions);
   void sendSubscribe(int slot, std::uint32_t participantId);

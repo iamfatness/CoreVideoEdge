@@ -162,6 +162,7 @@ add_executable(corevideo-edge-tests
   tests/SubscriptionPolicyTest.cpp
   tests/IsoAudioTimelineTest.cpp
   tests/IsoNamingTest.cpp
+  tests/TakeLifecycleTest.cpp
   tests/EngineProtocolTest.cpp
   tests/IsoMp4WriterTest.cpp
   tests/EdgeConfigTest.cpp

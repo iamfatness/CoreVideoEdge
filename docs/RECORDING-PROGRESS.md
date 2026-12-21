@@ -8,7 +8,7 @@
 |---|---|
 | 01 · CI and security | Hosted and local evidence below. Verify coverage and recheck all alerts after integration. |
 | 02 · Writer stalls | [Stall results and isolation prototype](WRITER-ISOLATION.md). The blocked controller still fails R1. |
-| 03 · Coordinator | Pending transition, compatibility, shutdown and backpressure tests. |
+| 03 · Coordinator | Six pure lifecycle tests and a control-loss Comms test pass with the SDK build (129 native, 195 managed). Controller integration, compatibility, shutdown timings and backpressure remain open. |
 | 04 · Containment | Pending worker isolation, progress, deadline and full-cap evidence. |
 | 05 · Journal | Pending exclusive ownership, flush, interruption and offline volume tests. |
 | 06 · Recovery | Pending source preservation, decode, discovery and repeat recovery checks. |

@@ -17,6 +17,14 @@
 
 namespace corevideo::edge {
 
+// A normal key-up preserves latches. Loss of control must also clear every
+// latch, including ALL CALL. Use verbs understood by the existing engine.
+inline constexpr const char* kEndTransmission[] = {
+    R"({"cmd":"comms_latch","slot":"all","on":false})",
+    R"({"cmd":"comms_release_all"})",
+    R"({"cmd":"comms_tone","on":false})",
+};
+
 struct CommsRelayResult {
   std::string engineLine;  // set when accepted
   std::string error;       // set when refused (shown verbatim by the app)
