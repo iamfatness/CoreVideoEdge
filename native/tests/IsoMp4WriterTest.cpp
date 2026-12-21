@@ -230,6 +230,34 @@ TEST(IsoMp4Writer, ConstantThirtyFromAnIrregularSourceIsOnTheGrid) {
   EXPECT_TRUE(out.find("avg_frame_rate=30/1") != std::string::npos || out.find("r_frame_rate=30/1") != std::string::npos);
 }
 
+TEST(IsoMp4Writer, GridHeartbeatSubmitsSmallGroupsDuringCameraGaps) {
+  MfScope mf;
+  IsoWriterSettings settings;
+  EXPECT_EQ(settings.holdInterval100ns(), 10'000'000);
+  settings.hardwareEncode = false;
+  settings.width = 640;
+  settings.height = 360;
+  for (int fps : {30, 60}) {
+    settings.constantFps = fps;
+    IsoMp4Writer writer;
+    std::string error;
+    const auto path = testDir() / ("writer-gap-" + std::to_string(fps) + ".mp4");
+    ASSERT_TRUE(writer.open(path, settings, error));
+    const auto interval = settings.holdInterval100ns();
+    ASSERT_TRUE(interval == 1'000'000);
+    for (int beat = 1; beat <= 10; ++beat) {
+      const auto previous = writer.heldRepeats() + writer.prerollFrames();
+      ASSERT_TRUE(writer.writeSilence(4800, error));
+      ASSERT_TRUE(writer.repeatHeldVideo(beat * interval, error));
+      const auto sent = writer.heldRepeats() + writer.prerollFrames();
+      EXPECT_TRUE(sent > previous && sent - previous <= fps / 10);
+    }
+    ASSERT_TRUE(writer.finalize(10'000'000, error));
+    EXPECT_EQ(writer.heldRepeats() + writer.prerollFrames(), std::int64_t{fps});
+    EXPECT_EQ(writer.videoEnd100ns(), writer.audioEnd100ns());
+  }
+}
+
 TEST(IsoMp4Writer, OffGridStopFinishesAWholeFrameAtBothConstantRates) {
   MfScope mf;
   for (int fps : {30, 60}) {

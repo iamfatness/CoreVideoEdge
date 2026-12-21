@@ -262,6 +262,10 @@ std::int64_t IsoMp4Writer::gridPts(std::int64_t index) const {
 
 bool IsoMp4Writer::fillGridTo(std::int64_t index, std::string& error, bool stall) {
   while (pendingBuffer_ && pendingIndex_ + 1 < index) {
+    const auto backlog = videoBacklog();
+    backlogPeak_ = std::max(backlogPeak_, backlog);
+    // A heartbeat may defer remaining repeats to the next poll.
+    if (stall && backlog >= settings_.maxVideoBacklog) return true;
     const Microsoft::WRL::ComPtr<IMFMediaBuffer> held = pendingBuffer_;
     const auto next = pendingIndex_ + 1;
     if (!flushPendingVideo(gridPts(next), error)) return false;
@@ -288,7 +292,9 @@ std::int64_t IsoMp4Writer::videoBacklog() const {
 
 bool IsoMp4Writer::repeatHeldVideo(std::int64_t pts100ns, std::string& error) {
   if (!writing_ || !pendingBuffer_ || pts100ns <= pendingPts100ns_) return true;
-  if (videoBacklog() > settings_.maxVideoBacklog) return true;  // the held frame just runs longer
+  const auto backlog = videoBacklog();
+  backlogPeak_ = std::max(backlogPeak_, backlog);
+  if (backlog >= settings_.maxVideoBacklog) return true;  // the held frame just runs longer
   // A stall heartbeat covers elapsed time, not a new frame starting at the
   // heartbeat. Use the same exclusive end as finalize() to avoid an extra slot.
   if (constantRate()) return fillGridTo(gridIndex(pts100ns), error, true);

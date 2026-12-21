@@ -242,6 +242,12 @@ The [hosted room test at 6f25ea7](https://github.com/iamfatness/CoreVideoEdge/ac
 
 Polling time alone cannot distinguish delayed drains from silence. Stamp the PCM slot at the producer and use the latest accepted packet in the batch to anchor its endpoint. Preserve the ordinary jitter allowance inside speech and use the exact first placement for stamped audio. Old and unusable stamps retain the existing fallback. The local SDK build passed 155 native and 212 managed tests. Tests exercise two consumers polling 50 ms apart across wrap, absent and stale stamps, unchanged slot size and actual ring reads. The mechanism is consistent with the observed error, but the original run had no producer timestamps. Recheck hosted and live A/V.
 
+### Encoder queue during camera gaps
+
+The [48a952f hosted run](https://github.com/iamfatness/CoreVideoEdge/actions/runs/50886530507) measured 39.7 ms maximum skew on the initial smoke and 11.6 ms on both room files with ten complete pairs each and zero camera spread. The room gate still failed. S2 reached 33 queued samples against the limit of 30, S1 reached four. Neither reported drops or audio loss. Later steps did not run.
+
+During a gap the one-second heartbeat could submit 30 or 60 grid frames consecutively. Advance fixed-rate video at 100 ms intervals, sample backlog during repeats and defer heartbeat work at the writer limit. Retain the one-second variable-rate heartbeat. Check both fixed rates with software encoding and rerun the room transition with the existing limits.
+
 ## 10 · Handoff
 
 - Hosted Windows and CodeQL passed at f18c086. A local SDK build passed 147 native and 206 managed tests. Copy fixtures verify a known SHA-256 value, an identical existing file, corrupt data, a hard link, cancellation and a different existing report.

@@ -174,7 +174,7 @@ void IsoSourceRecorder::run() {
   std::vector<modules::ZoomEnginePcmAudioChunk> chunks;
   bool failed = false;
   std::int64_t lastVideo100ns = 0, lastAudio100ns = 0, lastVideoQueued100ns = 0;
-  constexpr std::int64_t kHeldRepeat100ns = 10'000'000;  // 1 s
+  const auto heldInterval = config_.writer.holdInterval100ns();
   std::int64_t realAudio = 0, silenceAudio = 0, lostVideo = 0, lostAudio = 0;
   std::uint32_t lastW = 0, lastH = 0;
   bool warnedFormat = false;
@@ -300,9 +300,8 @@ void IsoSourceRecorder::run() {
         }
         silenceAudio += silence;
       }
-      // Camera stalled (off, frozen, or never started): repeat the held frame
-      // once a second so the video track advances.
-      if (!failed && now - std::max(lastVideoQueued100ns, epoch) > kHeldRepeat100ns) {
+      // Avoid sending a whole second of grid samples on the next arrival.
+      if (!failed && now - std::max(lastVideoQueued100ns, epoch) >= heldInterval) {
         if (!writer.repeatHeldVideo(now - epoch, error)) {
           failed = true;
           setWarning("ISO writer stopped writing video: " + error);

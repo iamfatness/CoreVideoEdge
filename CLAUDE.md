@@ -5,6 +5,10 @@ file in the same change as any substantive work.
 
 ## Scope
 
+- Exercise both fixed rates during camera gaps. Keep CFR heartbeats short
+  to avoid queueing a second of repeats at once. Include encoder backlog
+  during repeats when checking the unchanged rehearsal limits.
+
 - Keep node stdin on the dedicated writer. A stalled pipe must leave the
   desktop responsive and a closing client must discard queued starts. Run
   scripts/tests/ClientShutdown only against a disposable isolated fake lab.

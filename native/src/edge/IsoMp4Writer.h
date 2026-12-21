@@ -60,6 +60,12 @@ struct IsoWriterSettings {
   bool hardwareEncode = true;
   int maxVideoBacklog = 60;    // samples (2 s at 30 fps, ~190 MB at 1080p NV12)
   int constantFps = 0;         // 0: variable, as Zoom delivers. 30 | 60: every sample on a fixed grid
+
+  // VFR extends one picture. CFR needs every intervening sample, so
+  // keep a stalled camera advancing in short groups, even before first video.
+  [[nodiscard]] std::int64_t holdInterval100ns() const {
+    return constantFps > 0 ? 1'000'000 : 10'000'000;
+  }
 };
 
 class IsoMp4Writer {
