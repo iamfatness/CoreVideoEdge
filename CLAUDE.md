@@ -5,6 +5,10 @@ file in the same change as any substantive work.
 
 ## Scope
 
+- Measure journal submission through durable flush, including queue time.
+  Exercise both journal and journal-queue in the isolated lab. Keep actual
+  final ten-minute medians for shows that end between sampling windows.
+
 - A crash can leave a writer briefly in use while Windows closes its job.
   Keep the live lock check immediate. In single-take interruption drills only
   retry an explicit lock, never a missing, rejected or ambiguous result.

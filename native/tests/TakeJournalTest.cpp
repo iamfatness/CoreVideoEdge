@@ -77,6 +77,16 @@ TEST(TakeJournal, RegistersAndLocksBeforeCaptureThenFlushesInOrder) {
     EXPECT_EQ(row->getNumber("seq"), i);
     EXPECT_EQ(row->getString("takeId"), "abcd");
     if (i == 3) EXPECT_EQ(row->getNumber("slot"), 1);
+    if (i == 4) {
+      const auto* payload = row->get("payload");
+      ASSERT_TRUE(payload);
+      const auto commit = payload->getNumber("priorWorstCommitMs", -1);
+      const auto wait = payload->getNumber("priorWorstQueueMs", -1);
+      const auto write = payload->getNumber("priorWorstFlushMs", -1);
+      const auto seq = payload->getNumber("priorSlowestCommitSeq", -1);
+      EXPECT_TRUE(wait >= 0 && write >= 0 && commit >= wait && commit >= write);
+      EXPECT_TRUE(seq >= 2 && seq < 4);
+    }
     if (i == 4) EXPECT_EQ(row->getString("type"), "closed");
   }
   EXPECT_FALSE(std::getline(in, line));

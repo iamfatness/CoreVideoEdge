@@ -6,11 +6,13 @@ import { setTimeout as delay } from 'node:timers/promises';
 import { Control, runTool } from './lib/validator-control.mjs';
 
 const [point, seconds = '10'] = process.argv.slice(2);
-if (!['open', 'video', 'audio', 'finalize', 'disk', 'journal', 'pipe', 'sink', 'hardware', 'baseline', 'relay', 'reserve', 'reserve-manifest', 'late-space'].includes(point)
+if (!['open', 'video', 'audio', 'finalize', 'disk', 'journal', 'journal-queue', 'pipe', 'sink', 'hardware', 'baseline', 'relay', 'reserve', 'reserve-manifest', 'late-space'].includes(point)
     || !['10', '65'].includes(seconds)) throw Error('Expected stall stage and 10 or 65 seconds');
 const isolated = process.argv.includes('--isolated');
 const cancel = process.argv.includes('--cancel-open');
 const manifestFailure = point === 'reserve-manifest';
+const delayedJournal = point === 'journal' || point === 'journal-queue';
+if (point === 'journal-queue' && (!isolated || seconds !== '10')) throw Error('Use the isolated queue drill with 10 seconds');
 const capacity = point === 'reserve' || manifestFailure || point === 'late-space';
 if (capacity && (!isolated || seconds !== '10')) throw Error('Use the isolated capacity drill with 10 seconds');
 const eof = process.argv.includes('--eof');
@@ -122,7 +124,14 @@ try {
       throw Error('Unexpected partial start');
   } else {
     await until(() => state?.recording?.active && state.recording.streams.length === count, 'recording');
-    if (capacity) {
+    if (point === 'journal-queue') {
+      const takeId = state.recording.takeId;
+      for (const label of ['First', 'Second']) await send('mark-take', {takeId, label});
+      await until(() => state.recording.warnings?.some(w => w.includes('journal update took')), 'journal queue warning', 6000);
+      if (!state.recording.active || (await control.send('mark-take', {takeId, label:'Late'})).ok)
+        throw Error('Delayed queue stopped capture or accepted a late marker');
+      await control.sleep(1000);
+    } else if (capacity) {
       const rec = () => state.recording;
       const has = text => rec().warnings?.some(w => w.includes(text));
       await until(() => rec().remainingSeconds > 0 && rec().remainingSeconds < 600 &&
@@ -244,22 +253,32 @@ try {
     throw Error('Missing software fallback');
   if (manifestFailure && (stop.ok || state.recording.phase !== 'incomplete' ||
       !state.recording.warning?.includes('manifest.json'))) throw Error('Manifest failure masked by disk warning');
-  if (!refused && !manifestFailure && !eof && !timedOut && isolated && point !== 'journal' && !stop.ok)
+  if (!refused && !manifestFailure && !eof && !timedOut && isolated && !delayedJournal && !stop.ok)
     throw Error('Unexpected stop failure');
   if (isolated && trace.files.some(f => (!timedOut || f.slot !== 2) &&
       (!f.decodes || f.videoDropped || f.videoLost || f.audioLostPackets)))
     throw Error('Unexpected decoding failure or media loss in healthy files');
-  if (point === 'journal' && (stop.ok || state.recording.phase !== 'incomplete'))
+  if (delayedJournal && (stop.ok || state.recording.phase !== 'incomplete'))
     throw Error('A delayed journal must report an evidence gap');
-  if (point === 'journal') {
+  if (delayedJournal) {
     const session = state.recording.sessionDir;
     const manifest = JSON.parse(readFileSync(join(session, 'manifest.json'), 'utf8'));
-    const last = JSON.parse(readFileSync(join(session, 'take.events.jsonl'), 'utf8').trim().split('\n').at(-1));
+    const events = readFileSync(join(session, 'take.events.jsonl'), 'utf8').trim().split('\n').map(line => JSON.parse(line));
+    const last = events.at(-1);
     const entry = JSON.parse(readFileSync(join(env.LOCALAPPDATA, 'CoreVideoEdge', 'pending', manifest.takeId + '.json'), 'utf8'));
     trace.journalFlushMs = last.payload.priorWorstFlushMs;
+    trace.journalCommitMs = last.payload.priorWorstCommitMs;
+    trace.journalQueueMs = last.payload.priorWorstQueueMs;
+    if (point === 'journal-queue') {
+      if (!(trace.journalFlushMs < 2000 && trace.journalQueueMs >= 1000) ||
+          events.filter(e => e.type === 'marker').map(e => e.payload.label).join(',') !== 'First,Second')
+        throw Error('Missing queue-only delay or reordered markers');
+    } else if (!(trace.journalFlushMs >= 2000)) throw Error('Write delay not measured');
     if (manifest.complete !== false || manifest.outcome.journalWarning !== 'flush-delayed' ||
         entry.takeId !== manifest.takeId || last.type !== 'incomplete' || last.takeId !== manifest.takeId ||
-        !(trace.journalFlushMs >= 2000 && last.payload.priorSlowestSeq > 0) ||
+        !(trace.journalCommitMs > 2000 && last.payload.priorSlowestSeq > 0 && last.payload.priorSlowestCommitSeq > 0) ||
+        manifest.outcome.priorWorstCommitMs !== trace.journalCommitMs ||
+        manifest.outcome.priorWorstQueueMs !== trace.journalQueueMs ||
         manifest.outcome.priorWorstFlushMs !== trace.journalFlushMs) throw Error('Inconsistent delayed journal evidence');
   }
   trace.complete = true;
@@ -271,6 +290,6 @@ try {
   console.log(JSON.stringify({ run: dir.split(/[\\/]/).pop(), complete: Boolean(trace.complete),
     commands: trace.commands.filter(c => /state|record-(start|stop)/.test(c.cmd)),
     events: trace.events.filter(e => !e.text.includes('src=')), files: trace.files,
-    journalFlushMs: trace.journalFlushMs, relayReleaseMs: trace.relayReleaseMs, lowMs: trace.lowMs, reserveMs: trace.reserveMs, offlineMs: trace.offlineMs,
+    journalCommitMs:trace.journalCommitMs, journalQueueMs:trace.journalQueueMs, journalFlushMs: trace.journalFlushMs, relayReleaseMs: trace.relayReleaseMs, lowMs: trace.lowMs, reserveMs: trace.reserveMs, offlineMs: trace.offlineMs,
     peakMiB: Math.round(Math.max(...trace.privateBytes.map(r => r.bytes)) / 1048576) }));
 }

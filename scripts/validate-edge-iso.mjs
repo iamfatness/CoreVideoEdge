@@ -125,12 +125,12 @@ mkdirSync(baseDir, { recursive: true });
 const outDir = mkdtempSync(join(baseDir, 'run-'));
 console.log('Validation run:', outDir);
 const tools = {};
-let resources, storage, sampler, encoders, cycles, slateEvidence, testedProfile;
+let resources, journalTiming, storage, sampler, encoders, cycles, slateEvidence, testedProfile;
 function saveReport() {
   writeFileSync(join(outDir, 'results.json'), JSON.stringify({
     schemaVersion: 1, startedUtc, endedUtc: new Date().toISOString(), engine,
     profile: { wantSources, seconds, fps, silent, roomMove, roomMoveAtMs, crashNode, failManifest, feeds, concurrent, srtSoftware, cycle, formatHeight, formatFps },
-    rehearsal, rehearsalProfile:testedProfile, software, bitrate, minutes, storage, encoders, resources, cycles, slateEvidence,
+    rehearsal, rehearsalProfile:testedProfile, software, bitrate, minutes, storage, encoders, resources, journalTiming, cycles, slateEvidence,
     tools, checks, passed: failures.length === 0,
   }, null, 2) + '\n');
 }
@@ -223,6 +223,17 @@ function checkJournal(dir, manifest, expected) {
     'journal has per-slot checkpoints');
   check(rows.at(-1).type === expected || (expected === 'interrupted' && !rows.some(e => ['closed', 'incomplete'].includes(e.type))),
     'journal preserves the terminal outcome or interruption');
+  if (expected === 'closed') {
+    const terminal = rows.at(-1).payload;
+    const {priorWorstCommitMs:commitMs, priorWorstFlushMs:flushMs, priorWorstQueueMs:queueMs,
+      priorSlowestCommitSeq:seq} = terminal;
+    journalTiming = {commitMs, flushMs, queueMs, seq, elapsedMs:rows[seq - 1]?.elapsedMs};
+    check([commitMs,flushMs,queueMs,seq].every(Number.isSafeInteger) && seq >= 2 && seq < rows.length &&
+      commitMs <= 2000 && Math.max(flushMs,queueMs) <= commitMs && Math.min(flushMs,queueMs) >= 0 &&
+      commitMs === manifest.outcome?.priorWorstCommitMs && flushMs === manifest.outcome?.priorWorstFlushMs &&
+      queueMs === manifest.outcome?.priorWorstQueueMs && !manifest.outcome?.journalWarning,
+      'journal before close: worst update ' + commitMs + ' ms, queue ' + queueMs + ' ms, write ' + flushMs + ' ms');
+  }
   check(manifest.outcome?.schemaVersion === 1 && manifest.outcome.verification === 'unverified',
     'manifest does not infer verification from file closure');
 }

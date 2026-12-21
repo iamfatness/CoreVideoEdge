@@ -15,24 +15,33 @@ export function growth(samples, start, end) {
   for (let t = start + 600000; t + 600000 <= end; t += 600000)
     windows.push(samples.filter(s => s.utc >= t && s.utc < t + 600000));
   if (windows.length < 3) return {status:'untested', warnings, medians};
-  const pids = new Set(windows.flat().flatMap(s => s.processes.map(p => p.pid)));
+  // A show can end between ten-minute boundaries. Compare the actual
+  // last ten minutes, without counting an overlapping tail as a new window.
+  const last = end - 600000;
+  const tail = samples.filter(s => s.utc >= last && s.utc < end);
+  const pids = new Set([...windows.flat(), ...tail].flatMap(s => s.processes.map(p => p.pid)));
   for (const pid of pids) {
     const groups = windows.map(rows => rows.flatMap(s => s.processes.filter(p => p.pid === pid)));
-    if (groups.some(g => g.length < 118)) {
+    const finalGroup = tail.flatMap(s => s.processes.filter(p => p.pid === pid));
+    if (finalGroup.length < 118 || groups.some(g => g.length < 118)) {
       warnings.push({pid, issue:'missing samples or process change'});
       continue;
     }
-    const summary = {pid, role:groups[0][0].role, counts:groups.map(g => g.length)};
+    const summary = {pid, role:groups[0][0].role, counts:groups.map(g => g.length),
+      finalWindow:{start:last, samples:finalGroup.length}};
     medians.push(summary);
     for (const key of ['privateBytes', 'handles']) {
-      if (groups.some(g => g.some(p => !Number.isSafeInteger(p[key]) || p[key] < 0))) {
+      if ([...groups, finalGroup].some(g => g.some(p => !Number.isSafeInteger(p[key]) || p[key] < 0))) {
         warnings.push({pid, key, issue:'invalid counter'});
         continue;
       }
       const values = groups.map(g => median(g.map(p => p[key])));
       summary[key] = values;
       const monotonic = values.some((v,i) => i > 1 && v > values[i-1] && values[i-1] > values[i-2]);
-      if (values.at(-1) > values[0] * 1.10 || monotonic) warnings.push({pid, key, values, monotonic});
+      const finalMedian = median(finalGroup.map(p => p[key]));
+      summary.finalWindow[key] = finalMedian;
+      if (Math.max(values.at(-1), finalMedian) > values[0] * 1.10 || monotonic)
+        warnings.push({pid, key, values, finalMedian, monotonic});
     }
   }
   return {status: warnings.length || !pids.size ? 'review' : 'pass', warnings, medians};

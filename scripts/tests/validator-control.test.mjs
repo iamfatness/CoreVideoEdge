@@ -139,6 +139,19 @@ test('resource review excludes warmup and catches growth and incomplete windows'
   assert.equal(growth(samples,0,3600000).warnings.length, 2);
 });
 
+test('resource review measures the actual last ten minutes of an uneven show', () => {
+  const samples = Array.from({length:780}, (_,i) => ({utc:i * 5000, processes:[
+    {pid:10, privateBytes:i >= 720 ? 130 : 100, handles:20}]}));
+  const report = growth(samples, 0, 3900000);
+  assert.equal(report.status, 'review');
+  assert.deepEqual(report.medians[0].privateBytes, [100,100,100,100,100]);
+  assert.equal(report.medians[0].finalWindow.privateBytes, 115);
+  assert.equal(report.warnings[0].monotonic, false);
+  assert.equal(growth(samples.slice(0,720), 0, 3900000).warnings[0].issue, 'missing samples or process change');
+  samples.forEach(s => { s.processes[0].privateBytes = 100; });
+  assert.equal(growth(samples, 0, 3900000).status, 'pass');
+});
+
 function pairedWorksheet() {
   const times = offset => Object.fromEntries(['start','middle','end'].map((name,i) =>
     [name, {videoUs:offset + i*10000000, audioUs:offset + i*10000000 + 750}]));

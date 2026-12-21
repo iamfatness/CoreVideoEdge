@@ -573,6 +573,8 @@ void IsoSession::writeManifest(bool final) {
     manifest.emplace("stoppedUtc", stoppedUtc_);
     outcome.emplace("stopReason", stopReason_);
     outcome.emplace("priorWorstFlushMs", static_cast<double>(journal_.worstFlushMs()));
+    outcome.emplace("priorWorstCommitMs", static_cast<double>(journal_.worstCommitMs()));
+    outcome.emplace("priorWorstQueueMs", static_cast<double>(journal_.worstQueueMs()));
     if (journal_.failed()) outcome.emplace("journalWarning", journal_.writeFailed() ? "write-failed" : "flush-delayed");
     outcome.emplace("elapsedMs", static_cast<double>(elapsedAtStop_));
     if ((stopReason_ != "operator" && stopReason_ != "quit") ||

@@ -120,6 +120,14 @@ Drain pending events before writing the final manifest. Keep ownership while att
 
 The SDK build passed 158 native and 212 managed tests. The isolated journal drill measured 10,003 ms at eight slots and 65,008 ms at two. Both kept the local entry, reported an incomplete manifest and journal with matching timings, and decoded all files without reported media loss. During the longer drill both media helpers closed within 54 ms of stop. The command failed at 55,015 ms and rejected a new take until release. These controlled results do not resolve the original storage delay or the sustained resource review.
 
+### Journal queue deadline and sustained measurements
+
+In the retained 6f25ea7 hour, controller private memory increased by 8 KiB at about 1,200 seconds, then 4 KiB near 1,520 seconds and stayed level. The largest persistent S2 step coincided with the checkpoint gap around 2,213 seconds. Both writer minute minima stayed within 40 KiB of their respective values for the last 23 full minutes. Drive-wide five-second write averages around the gap were below 0.13 ms. These averages cannot exclude one slow flush or establish causality. Keep the resource review open.
+
+Previously only individual write time was tested against two seconds. In the two-source isolated journal-queue drill, two synthetic marker writes each took about 1.2 s. The worst update took 2,413 ms from submission through flush. The worst individual write took 1,203 ms and maximum queue time was 1,350 ms. Both markers were recorded in order. The node refused a late marker and retained an incomplete take with two decodable files and no reported loss. A separate 10-second write stall recorded a 10,006 ms update. Keep the queue time when replacing a pending checkpoint and report all three maxima independently.
+
+The validator compares the actual last ten minutes with the first ten minutes after warmup even if a show ends partway through a window. Retain the existing full-window growth checks. A synthetic 65-minute counter series caught a 15% rise previously hidden in the final five minutes. This is a validator test only.
+
 ### Discovery and interruption drills
 
 - Hosted [Windows](https://github.com/iamfatness/CoreVideoEdge/actions/runs/50849051454) and [CodeQL](https://github.com/iamfatness/CoreVideoEdge/actions/runs/50849043117) checks passed on the journal writer at 79cb414. The reader build passed 137 native and 199 managed tests locally. The new fixtures cover legacy and orphaned files, torn and corrupt events, version and sequence errors, input size limits, missing and returning directories, temporary manifests, live owners, stale registrations and disabled controls on an older node.

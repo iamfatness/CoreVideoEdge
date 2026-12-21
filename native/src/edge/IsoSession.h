@@ -90,7 +90,7 @@ class IsoSession {
   [[nodiscard]] std::string diskWarning() const {
     if (!manifestError_.empty()) return manifestError_;
     if (journal_.writeFailed()) return "Recovery journal failed. Keep the take folder for inspection.";
-    if (journal_.failed()) return "Recovery journal flush took " + std::to_string(journal_.worstFlushMs()) +
+    if (journal_.failed()) return "Recovery journal update took " + std::to_string(journal_.worstCommitMs()) +
         " ms. Keep the take folder for inspection.";
     if (journal_.delayed()) return "Recovery journal delayed. Check the recording drive.";
     return volumeWarning_;
