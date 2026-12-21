@@ -1,4 +1,8 @@
 #include "edge/FeedSender.h"
+#include "edge/FeedProcess.h"
+#ifdef EDGE_STALL_LAB
+#include "Stall.h"
+#endif
 
 #include "core/BoundedAsyncLog.h"
 #include "edge/FeedSink.h"
@@ -146,6 +150,8 @@ struct FeedSender::Worker {
   FeedSlotSpec spec;
   std::string prefix;
   std::unique_ptr<FeedSink> sink;
+  relay::Channel* channel = nullptr;  // set only in the isolated child
+  std::atomic<bool> released{true};
   std::thread thread;
   std::atomic<bool> running{true};
   std::atomic<bool> finished{false};
@@ -161,7 +167,66 @@ struct FeedSender::Worker {
     std::lock_guard<std::mutex> lock(healthMutex);
     health.state = state;
     health.error = error;
+    if (state == "failed") { health.connected = false; health.receivers = -1; }
+    if (channel) relay::publish(*channel, health);
   }
+
+  void supervise(FeedMode mode, const SrtSettings& srt, const std::filesystem::path& ffmpeg) {
+    relay::Process child;
+    if (!child.prepare()) return setState("failed", "Cannot create a relay channel.");
+    auto& c = *child.channel;
+    c.slot = spec.slot;
+    c.fps = spec.fps;
+    c.participantId = spec.participantId;
+    c.srt = mode == FeedMode::Srt;
+    if (!relay::put(c.prefix, prefix) || !relay::put(c.source, spec.sourceUuid) ||
+        !relay::put(c.guest, spec.guestName) || !relay::put(c.target, health.target))
+      return setState("failed", "Relay route exceeds the supported size.");
+    if (c.srt) {
+      c.software = srt.software;
+      c.port = srt.basePort;
+      c.latency = srt.latencyMs;
+      if (!relay::put(c.host, srt.host) || !relay::put(c.passphrase, srt.passphrase))
+        return setState("failed", "Invalid SRT configuration.");
+    }
+    if (!running) return;
+    if (!child.start(ffmpeg)) return setState("failed", "Cannot start the isolated relay.");
+    std::uint64_t stopping = 0;
+    for (;;) {
+      const auto wait = WaitForSingleObject(child.process, 25);
+      const auto now = GetTickCount64();
+      if (!running && !stopping) {
+        c.stop = true;
+        stopping = now;
+      }
+      const auto progress = c.progress.load();
+      const auto age = now > progress ? now - progress : 0;
+      {
+        std::lock_guard<std::mutex> lock(healthMutex);
+        relay::read(c, health);
+      }
+#ifdef EDGE_STALL_LAB
+      if (c.injected.exchange(0)) core::nativeLogf("[lab] begin relay isolated\n");
+#endif
+      if (wait == WAIT_OBJECT_0) {
+        released = child.endJob();
+        if (!released) return setState("failed", "Relay exit unconfirmed. Slot locked until node restart.");
+        if (running && health.state != "failed") setState("failed", "Relay exited. Check the receiver and restart feeds.");
+        return;
+      }
+      if (wait != WAIT_TIMEOUT || age >= 10000 || (stopping && now - stopping >= 1000)) {
+        c.stop = true;
+        // Never allow two generations of the same slot to send. Quarantine
+        // a slot on unconfirmed exit until the node shuts down.
+        released = child.endJob();
+        return setState("failed", released ? "Relay timed out. Check the receiver and restart feeds."
+                                            : "Relay exit unconfirmed. Slot locked until node restart.");
+      }
+      if (age >= 5000) setState("failed", "Relay stalled. Check network and receiver.");
+    }
+  }
+
+  bool sending() const { return channel && !channel->stop.load(); }
 
   void run() {
     std::string error;
@@ -170,7 +235,7 @@ struct FeedSender::Worker {
       core::nativeLogf("[feeds] slot %d: %s\n", spec.slot, error.c_str());
       return;
     }
-    if (!running.load()) return;
+    if (!sending()) return;
     sink->setGuest(spec.guestName, spec.participantId);
     setState("waiting");
     ShmRegion video{}, audio{};
@@ -183,7 +248,7 @@ struct FeedSender::Worker {
     const auto start = steady100ns();
     std::uint64_t sent = 0, skipped = 0;
     std::int64_t audioFrames = 0;
-    while (running.load()) {
+    while (sending()) {
       if (!video.ptr) {
         const auto name = prefix + spec.sourceUuid;
         if (!shm_region_open_read(video, name, i420_region_capacity(kMaxVideoShmYLen)))
@@ -204,16 +269,20 @@ struct FeedSender::Worker {
           frame.resize(static_cast<size_t>(yLen * 3 / 2));
           std::memcpy(frame.data(), static_cast<const std::uint8_t*>(video.ptr) + sizeof(ShmFrameHeader), frame.size());
           std::atomic_thread_fence(std::memory_order_acquire);
-          if (h->sequence == before && running.load()) {
+          if (h->sequence == before && sending()) {
             if (lastSeq) skipped += (before - lastSeq) / 2 - 1;  // frames Zoom delivered that we never saw
             lastSeq = before;
+#ifdef EDGE_STALL_LAB
+            lab::block("relay", spec.slot);
+#endif
+            if (!sending()) break;
             sink->video(frame.data(), static_cast<int>(w), static_cast<int>(ht));
             ++sent;
             did = true;
           }
         }
       }
-      if (!running.load()) break;
+      if (!sending()) break;
       if (audio.ptr) {
         chunks.clear();
         (void)modules::readZoomEnginePcmAudioRing(audio.ptr, audio.size, audioNext, chunks);
@@ -233,7 +302,7 @@ struct FeedSender::Worker {
         if (frames > 0) {
           const auto placement = timeline.place(now, frames);
           sendSilence(placement.silenceFrames);
-          if (!running.load()) break;
+          if (!sending()) break;
           sink->audio(stereo.data(), static_cast<int>(frames));
           audioFrames += placement.silenceFrames + frames;
           did = true;
@@ -265,6 +334,7 @@ struct FeedSender::Worker {
         health.connected = connected;
         health.encoder = encoder;
         health.audioDiscarded = discarded;
+        relay::publish(*channel, health);
       }
       if (!did) std::this_thread::sleep_for(std::chrono::milliseconds(2));
     }
@@ -274,7 +344,7 @@ struct FeedSender::Worker {
 
   void sendSilence(std::int64_t frames) {
     static const std::vector<float> zeros(4800 * 2, 0.0f);
-    while (frames > 0 && running.load()) {
+    while (frames > 0 && sending()) {
       const auto n = static_cast<int>(std::min<std::int64_t>(frames, 4800));
       sink->audio(zeros.data(), n);
       frames -= n;
@@ -284,6 +354,47 @@ struct FeedSender::Worker {
 
 // ---------------------------------------------------------------------------
 
+int FeedSender::runChild(std::uintptr_t page) {
+  relay::Process child;
+  child.mapping = reinterpret_cast<HANDLE>(page);
+  child.channel = static_cast<relay::Channel*>(
+      MapViewOfFile(child.mapping, FILE_MAP_ALL_ACCESS, 0, 0, sizeof(relay::Channel)));
+  if (!child.channel) return 2;
+  auto& c = *child.channel;
+  if (c.size != sizeof(c) || c.version != relay::kVersion || c.slot < 1 || c.slot > 8) return 2;
+  Worker worker;
+  worker.channel = &c;
+  worker.spec = {c.slot, relay::text(c.source), c.participantId, relay::text(c.guest), c.fps};
+  worker.prefix = relay::text(c.prefix);
+  if (c.srt) {
+    SrtSettings settings;
+    settings.host = relay::text(c.host);
+    settings.basePort = c.port;
+    settings.latencyMs = c.latency;
+    settings.software = c.software;
+    settings.passphrase = relay::text(c.passphrase);
+    SecureZeroMemory(c.passphrase, sizeof(c.passphrase));
+    if (!validateSrt(settings).empty()) return 2;
+    worker.sink = makeSrtFeedSink(settings, c.slot, c.fps);
+  } else {
+    worker.sink = std::make_unique<NdiSink>(relay::text(c.target));
+  }
+#ifdef EDGE_STALL_LAB
+  lab::injected = &c.injected;
+  if (lab::selected("relay")) {
+    struct LabSink final : FeedSink {
+      bool open(std::string&) override { return true; }
+      void video(const std::uint8_t*, int, int) override {}
+      void audio(const float*, int) override {}
+    };
+    worker.sink = std::make_unique<LabSink>();
+  }
+#endif
+  worker.run();
+  worker.sink.reset();
+  return 0;
+}
+
 FeedSender::FeedSender() = default;
 FeedSender::~FeedSender() { stopAll(); }
 
@@ -292,13 +403,18 @@ std::string FeedSender::configure(FeedMode mode, const SrtSettings& srt, const s
     const auto problem = validateSrt(srt);
     if (!problem.empty()) return problem;
   }
-  std::string loadError;
-  if (mode == FeedMode::Ndi && !ndi::load(loadError)) return loadError;
+  auto ffmpeg = mode == FeedMode::Srt ? findFfmpeg() : std::filesystem::path{};
+  if (mode == FeedMode::Srt && ffmpeg.empty()) return "SRT needs a local FFmpeg executable.";
+#ifdef EDGE_STALL_LAB
+  if (!lab::selected("relay"))
+#endif
+  if (mode == FeedMode::Ndi && !ndi::installed()) return "Install NDI Tools or set NDI_RUNTIME_DIR.";
   {
     std::lock_guard<std::mutex> lock(mutex_);
     const bool changed = mode != mode_ || srt.host != srt_.host || srt.basePort != srt_.basePort ||
                          srt.latencyMs != srt_.latencyMs || srt.passphrase != srt_.passphrase ||
                          srt.software != srt_.software || nodeName != nodeName_;
+    ffmpeg_ = std::move(ffmpeg);
     mode_ = mode;
     srt_ = srt;
     nodeName_ = nodeName;
@@ -336,7 +452,7 @@ void FeedSender::reconcile() {
     auto& worker = *it->second;
     if (mode_ == FeedMode::Off || match == wanted_.end() || shmPrefix_ != worker.prefix)
       worker.running = false;
-    if (!worker.running && worker.finished) it = workers_.erase(it);
+    if (!worker.running && worker.finished && worker.released) it = workers_.erase(it);
     else ++it;
   }
   if (mode_ == FeedMode::Off || shmPrefix_.empty()) return;
@@ -346,18 +462,16 @@ void FeedSender::reconcile() {
     worker->spec = w;
     worker->prefix = shmPrefix_;
     worker->health.slot = w.slot;
-    if (mode_ == FeedMode::Ndi) {
-      worker->health.target = ndiFeedName(nodeName_, w.slot);
-      worker->sink = std::make_unique<NdiSink>(worker->health.target);
-    } else {
-      worker->health.target = srtUrl(srt_, w.slot, true);
-      worker->sink = makeSrtFeedSink(srt_, w.slot, w.fps == 60 ? 60 : 30);
-    }
+    worker->health.target = mode_ == FeedMode::Ndi ? ndiFeedName(nodeName_, w.slot) : srtUrl(srt_, w.slot, true);
     worker->health.state = "starting";
     auto* raw = worker.get();
-    worker->thread = std::thread([raw] {
-      raw->run();
-      raw->sink.reset();
+    worker->thread = std::thread([raw, mode = mode_, settings = mode_ == FeedMode::Srt ? srt_ : SrtSettings{},
+                                  ffmpeg = ffmpeg_] {
+      try { raw->supervise(mode, settings, ffmpeg); }
+      catch (...) {
+        raw->released = false;
+        raw->setState("failed", "Relay supervision failed. Slot locked until node restart.");
+      }
       raw->finished = true;
     });
     workers_[w.slot] = std::move(worker);
@@ -383,7 +497,7 @@ std::vector<FeedHealth> FeedSender::health() const {
   for (const auto& [slot, w] : workers_) {
     std::lock_guard<std::mutex> h(w->healthMutex);
     out.push_back(w->health);
-    if (!w->running) {
+    if (!w->running && w->released) {
       auto& item = out.back();
       item.state = "stopping";
       item.receivers = -1;

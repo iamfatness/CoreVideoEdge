@@ -38,6 +38,12 @@ void usage() {
 
 int wmain(int argc, wchar_t** argv) {
   using namespace corevideo::edge;
+  if (argc == 3 && std::wstring_view(argv[1]) == L"--relay-worker") {
+    wchar_t* end = nullptr;
+    const auto channel = std::wcstoull(argv[2], &end, 10);
+    if (!channel || *end) return 2;
+    return FeedSender::runChild(channel);
+  }
   EdgeOptions options;
   const auto dir = exeDir();
   options.enginePath = utf8Path(dir / "corevideo-zoom-engine.exe");

@@ -89,6 +89,10 @@ Run `node scripts/stall-lab.mjs video 65 --isolated --continue --sources=8` to k
 
 The hosted [Windows job](https://github.com/iamfatness/CoreVideoEdge/actions/runs/50846700743) and [three CodeQL languages](https://github.com/iamfatness/CoreVideoEdge/actions/runs/50846688262) passed on 86e4252. At two and eight slots the isolated lab passed blocked audio, open, finalize, downstream write, ten-second disk and unread stdout checks. Both source counts refused a stale ID and answered duplicate starts and stops without starting during cancellation.
 
+### Relay isolation
+
+The first relay implementation deferred teardown but still needed the vendor call to return before node exit. Use a separate Windows job per routed sender with a credential-limited environment, a fixed status channel and independent progress deadline. Failed termination quarantines the slot until restart. The isolated writer and relay now share the handle and job launch code. Recheck startup, forced exit, receiver failure, healthy media and resource use. The lab uses a simulated sink and cannot establish actual network behavior.
+
 ## 05 · Take registration and durable events
 
 - Local SDK build passed 133 native and 198 managed tests. New tests cover exclusive ownership, flush order, registration collisions, retained incomplete entries, oversized events and manifest failure.
@@ -167,7 +171,9 @@ A deterministic test reproduces one possible cause. Two arrivals can map to the 
 
 ### Reserving hardware for ISO encoding
 
-The SRT CPU option explicitly selects libx264 for relay video only. Automatic relay selection remains the default. The state reports connected encoder paths and audio frames dropped by the bounded SRT queue. The updated rehearsal requires the selected paths, zero sender skips and zero unexpected queue losses. One receiver can be interrupted deliberately. Losses during that interval are reported separately. Local tests passed 149 native, 209 managed and nine harness cases. Verify the hosted CPU path, eight simultaneous SRT receivers, real Pro reception, transmission stalls and deployment capacity. The earlier automatic profile remains unqualified.
+The SRT CPU option explicitly selects libx264 for relay video only. Automatic relay selection remains the default. The state reports connected encoder paths and audio frames dropped by the bounded SRT queue. The updated rehearsal requires the selected paths, zero sender skips and zero unexpected queue losses. One receiver can be interrupted deliberately. Losses during that interval are reported separately. Local tests passed 149 native, 209 managed and nine harness cases. [Windows at b3f8945](https://github.com/iamfatness/CoreVideoEdge/actions/runs/50866759274) passed with one libx264 SRT receiver, a deliberate disconnect and reconnect, 64,320 discarded relay audio frames including the outage and 20.7 ms worst ISO skew over 15 pairs. The discarded frames are relay queue losses, separate from file integrity. The follow-up clears any queued audio on reconnect before restarting with the latest picture.
+
+Verify eight simultaneous SRT receivers, real Pro reception, transmission stalls and deployment capacity. The earlier automatic profile remains unqualified.
 
 ## 10 · Handoff
 

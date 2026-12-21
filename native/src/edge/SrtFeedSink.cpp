@@ -103,6 +103,18 @@ class SrtSink final : public FeedSink {
   }
 
   std::string problem() override {
+    // A full FFmpeg pipe can block its pacer independently of frame
+    // ingestion. Never infer delivery from the shared-memory reader.
+    {
+      std::lock_guard<std::mutex> processLock(processMutex_);
+      const auto mark = writeProgress_.load();
+      if (process_ && mark && GetTickCount64() - mark >= 10000) {
+        connected_ = false;
+        writeProgress_ = 0;
+        TerminateProcess(process_, ERROR_TIMEOUT);
+        setProblem("SRT video write stalled. Check the receiver. Retrying.");
+      }
+    }
     std::lock_guard<std::mutex> lock(stateMutex_);
     return problem_;
   }
@@ -180,6 +192,13 @@ class SrtSink final : public FeedSink {
   Outcome runOnce(bool nvenc, int attempt) {
     connected_ = false;
     usingNvenc_ = nvenc;
+    if (attempt > 1) {
+      // A restarted pacer begins with the latest picture. Do not pair it
+      // with speech buffered during a previous receiver outage.
+      std::lock_guard<std::mutex> lock(audioMutex_);
+      discarded_ += audioQueue_.size() / 2;
+      audioQueue_.clear();
+    }
     const std::wstring audioPipe = L"\\\\.\\pipe\\corevideo-edge-srt-" + std::to_wstring(GetCurrentProcessId()) + L"-" +
                                    std::to_wstring(slot_) + L"-" + std::to_wstring(attempt);
     HANDLE audio = CreateNamedPipeW(audioPipe.c_str(), PIPE_ACCESS_OUTBOUND | FILE_FLAG_FIRST_PIPE_INSTANCE,
@@ -250,6 +269,7 @@ class SrtSink final : public FeedSink {
     {
       std::lock_guard<std::mutex> lock(processMutex_);
       process_ = pi.hProcess;
+      writeProgress_ = GetTickCount64();
     }
     std::atomic<bool> alive{true};
     std::atomic<bool> encoderMissing{false};
@@ -336,7 +356,9 @@ class SrtSink final : public FeedSink {
       }
       if (!frame.empty()) {
         DWORD written = 0;
-        if (!WriteFile(videoWrite, frame.data(), static_cast<DWORD>(frame.size()), &written, nullptr)) break;
+        if (!WriteFile(videoWrite, frame.data(), static_cast<DWORD>(frame.size()), &written, nullptr) ||
+            written != frame.size()) break;
+        writeProgress_ = GetTickCount64();
       }
       next += std::chrono::microseconds(1'000'000 / fps_);
       std::this_thread::sleep_until(next);
@@ -374,6 +396,7 @@ class SrtSink final : public FeedSink {
   std::filesystem::path ffmpeg_;
   std::atomic<bool> running_{true};
   std::atomic<bool> connected_{false};
+  std::atomic<std::uint64_t> writeProgress_{0};
   std::atomic<bool> usingNvenc_{false};
   std::atomic<std::uint64_t> discarded_{0};
   std::thread supervisor_;

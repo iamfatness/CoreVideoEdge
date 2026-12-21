@@ -6,7 +6,7 @@ import { setTimeout as delay } from 'node:timers/promises';
 import { Control, runTool } from './lib/validator-control.mjs';
 
 const [point, seconds = '10'] = process.argv.slice(2);
-if (!['open', 'video', 'audio', 'finalize', 'disk', 'journal', 'pipe', 'sink', 'hardware', 'baseline'].includes(point)
+if (!['open', 'video', 'audio', 'finalize', 'disk', 'journal', 'pipe', 'sink', 'hardware', 'baseline', 'relay'].includes(point)
     || !['10', '65'].includes(seconds)) throw Error('Expected stall stage and 10 or 65 seconds');
 const isolated = process.argv.includes('--isolated');
 const cancel = process.argv.includes('--cancel-open');
@@ -17,6 +17,7 @@ const count = Number(process.argv.find(a => a.startsWith('--sources='))?.split('
 if (![2, 3, 8].includes(count)) throw Error('Expected --sources=2, 3 or 8');
 if (continueCapture && (!isolated || !['video', 'audio'].includes(point) || seconds !== '65'))
   throw Error('Use --continue with the isolated 65 second write stall');
+if (point === 'relay' && !isolated) throw Error('Relay stall requires --isolated');
 if (point === 'hardware' && !isolated) throw Error('Hardware refusal requires --isolated');
 if (eof && point !== 'finalize') throw Error('Use --eof with the finalize fault');
 if (cancel && point !== 'open') throw Error('Use --cancel-open with the open fault');
@@ -115,7 +116,27 @@ try {
       throw Error('Unexpected partial start');
   } else {
     await until(() => state?.recording?.active && state.recording.streams.length === count, 'recording');
-    if (continueCapture) {
+    if (point === 'relay') {
+      await send('set-feeds', {mode:'ndi'});
+      await until(() => trace.events.some(e => e.text.startsWith('begin relay isolated')), 'blocked relay');
+      const slot = () => state.feeds.slots.find(f => f.slot === 2);
+      const initial = state.recording.streams.map(s => s.videoFrames);
+      await send('state');
+      await until(() => slot()?.state === 'failed' && slot().error?.includes('stalled'), 'relay warning', 7500);
+      if (seconds === '65') {
+        await until(() => slot()?.error?.includes('timed out'), 'relay isolation', 7000);
+      }
+      if (state.recording.streams.some((s,i) => s.videoFrames <= initial[i]) ||
+          state.feeds.slots.some(f => f.slot !== 2 && !(f.framesSent > 0)))
+        throw Error('Stalled relay interrupted a healthy output');
+      const disable = ms();
+      await send('set-feeds', {mode:'off'});
+      await send('state');
+      await until(() => !state.feeds.slots.length, 'relay release', 3000);
+      trace.relayReleaseMs = ms() - disable;
+      if (trace.commands.some(c => c.cmd === 'set-feeds' && c.duration > 1000))
+        throw Error('Relay control blocked the node');
+    } else if (continueCapture) {
       const slot = () => state.recording.streams.find(s => s.slot === 2);
       await until(() => slot()?.writerHeartbeatMs >= 5000 && slot()?.warning, 'writer warning', 12000);
       await until(() => slot()?.state === 'failed', 'watchdog', 30000);
@@ -212,5 +233,6 @@ try {
   console.log(JSON.stringify({ run: dir.split(/[\\/]/).pop(), complete: Boolean(trace.complete),
     commands: trace.commands.filter(c => /state|record-(start|stop)/.test(c.cmd)),
     events: trace.events.filter(e => !e.text.includes('src=')), files: trace.files,
+    relayReleaseMs: trace.relayReleaseMs,
     peakMiB: Math.round(Math.max(...trace.privateBytes.map(r => r.bytes)) / 1048576) }));
 }

@@ -187,13 +187,22 @@ the sender), "connected" (SRT: Pro's listener reached), "error" } ] }`.
 A stopping slot cannot start a replacement until its old sender exits. An SRT
 slot reports `encoder` (nvenc or libx264) only after connection and
 `discardedAudioFrames` counts stereo sample frames evicted from the bounded
-audio queue. These counters describe the sender. Verify actual receivers separately.
+audio queue or cleared before reconnecting to avoid sending old audio
+alongside a new picture. These counters describe the sender. Verify actual receivers separately.
 
 Nodes publishing `srtSoftware` accept it as a boolean on set-feeds. True uses
 libx264 to reserve hardware sessions for ISO recording. False (default) tries
 NVENC, then libx264 if NVENC cannot open. Omission preserves the prior choice.
 Use the Pro hostname, IPv4 or bracketed IPv6 address without a URL, port or query.
 Updating settings restarts the feeds. Rehearse the exact profile again.
+
+The node launches a relay child for each slot, with a dedicated Windows job
+and one unnamed shared-memory channel. FFmpeg belongs to that job. The child
+publishes its own progress. Five seconds without progress marks the feed
+stalled. Ten seconds triggers job termination. A stop requests graceful exit
+for one second before termination. Confirm the job is empty before replacing
+a sender. Unconfirmed exit locks the affected slot until the node restarts.
+This watchdog is independent of ISO writers and does not itself prove delivery.
 
 SRT feeds are 1920x1080 H.264 at 30 or 60 fps plus AAC 48 kHz stereo in MPEG-TS,
 studio range. A guest with their camera off is sent as black (after 1 s) so

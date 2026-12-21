@@ -77,6 +77,7 @@ struct Api {
 
 // Loads once per process. nullptr when the runtime is not installed; `error`
 // then names what was tried (operator-readable).
+bool installed();
 const Api* load(std::string& error);
 
 }  // namespace corevideo::edge::ndi

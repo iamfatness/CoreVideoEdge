@@ -61,6 +61,13 @@ void bind(T& fn, Library l, const char* name) {
 
 }  // namespace
 
+bool installed() {
+  std::error_code ec;
+  for (const auto& path : candidates())
+    if (path.is_absolute() && std::filesystem::is_regular_file(path, ec)) return true;
+  return false;
+}
+
 const Api* load(std::string& error) {
   static std::once_flag once;
   static Api api;

@@ -1,3 +1,4 @@
+#include "edge/IsolatedChild.h"
 #include "edge/Utf8Path.h"
 #include "IsoProcess.h"
 #include "core/BoundedAsyncLog.h"
@@ -111,11 +112,6 @@ std::vector<wchar_t> environment() {
 }
 
 bool launch(Handles& h) {
-  h.job = CreateJobObjectW(nullptr, nullptr);
-  JOBOBJECT_EXTENDED_LIMIT_INFORMATION limits{};
-  limits.BasicLimitInformation.LimitFlags = JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE;
-  if (!h.job || !SetInformationJobObject(h.job, JobObjectExtendedLimitInformation, &limits, sizeof(limits)))
-    return false;
   std::array<wchar_t, 32768> self{};
   const auto n = GetModuleFileNameW(nullptr, self.data(), static_cast<DWORD>(self.size()));
   if (!n || n == self.size()) return false;
@@ -127,26 +123,7 @@ bool launch(Handles& h) {
 #endif
   std::wstring args = L"\"" + exe.wstring() + L"\" " + std::to_wstring(reinterpret_cast<uintptr_t>(h.mapping));
   auto env = environment();
-  STARTUPINFOEXW si{};
-  si.StartupInfo.cb = sizeof(si);
-  SIZE_T bytes = 0;
-  InitializeProcThreadAttributeList(nullptr, 2, 0, &bytes);
-  std::vector<BYTE> storage(bytes);
-  si.lpAttributeList = reinterpret_cast<LPPROC_THREAD_ATTRIBUTE_LIST>(storage.data());
-  if (!InitializeProcThreadAttributeList(si.lpAttributeList, 2, 0, &bytes)) return false;
-  PROCESS_INFORMATION pi{};
-  const bool ok = UpdateProcThreadAttribute(si.lpAttributeList, 0, PROC_THREAD_ATTRIBUTE_HANDLE_LIST,
-                      &h.mapping, sizeof(HANDLE), nullptr, nullptr) &&
-      UpdateProcThreadAttribute(si.lpAttributeList, 0, PROC_THREAD_ATTRIBUTE_JOB_LIST,
-                      &h.job, sizeof(HANDLE), nullptr, nullptr) &&
-      CreateProcessW(exe.c_str(), args.data(), nullptr, nullptr, TRUE,
-          CREATE_NO_WINDOW | CREATE_UNICODE_ENVIRONMENT | EXTENDED_STARTUPINFO_PRESENT,
-          env.data(), exe.parent_path().c_str(), &si.StartupInfo, &pi);
-  DeleteProcThreadAttributeList(si.lpAttributeList);
-  if (!ok) return false;
-  h.process = pi.hProcess;
-  CloseHandle(pi.hThread);
-  return true;
+  return launchIsolatedChild(h.job, h.process, h.mapping, exe, std::move(args), env.data());
 }
 }  // namespace
 
