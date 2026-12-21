@@ -120,15 +120,24 @@ public sealed class PreviewReaderTests : IDisposable
     }
 
     [Fact]
-    public void NodeCanDeleteTheFileWhileItIsMapped()
+    public void NodeCanRetireAndReuseTheSlotWhileItIsMapped()
     {
         var path = SlotPath(1);
         using var writer = new PreviewFileWriter(path);
         writer.Publish(2, 0, 0, 0, -1, int.MinValue, 1, 1, 0, null);
         using var reader = PreviewFileReader.TryOpen(path, out _)!;
         writer.Dispose();
-        File.Delete(path);                          // the node unroutes the slot
+        var retired = path + ".retired-1";
+        File.Move(path, retired);
         Assert.False(File.Exists(path));
+        using var replacement = new PreviewFileWriter(path);
+        replacement.Publish(2, 0, 0, 0, -1, int.MinValue, 2, 2, 0, null);
+        using var current = PreviewFileReader.TryOpen(path, out _)!;
+        Assert.Equal(2u, current.TryRead(null).Header!.ParticipantId);
+        Assert.Equal(1u, reader.TryRead(null).Header!.ParticipantId);
+        reader.Dispose();
+        File.Delete(retired);
+        Assert.False(File.Exists(retired));
     }
 
     [Fact]

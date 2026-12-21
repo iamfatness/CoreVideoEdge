@@ -28,7 +28,15 @@ Windows 11 x64 build 26300, i7-14700K, 32 GB RAM, RTX 4090 driver 32.0.16.2147. 
 - Six harness tests passed, including unexpected child exit and a hung command. With FFprobe absent the validator reported ENOENT and exited 2 before joining.
 - The five baseline commands in the plan passed. Failed manifest replacement returned an error. Three interrupted ISOs yielded 15.36 s each from a 16 s run. Worst paired clap skew was 28.1 ms with room moves, 3.3 ms at 720p30 converted from 60 fps and 35.5 ms at eight 1080p30 sources for 60 s with three silent. The eight files ended together and the first detected claps spanned 2.0 ms. These short runs do not qualify a show.
 
+### CI follow-up
+
+A parallel local smoke exposed interference from an older node sweeping a different process's previews. Give synthetic nodes independent local data roots and only sweep stale PID directories in the default preview location. The same smoke measured 301 frames in 10.04 s at 30 fps, with a stretched 40 ms final frame. Round a constant-rate stop up to the next whole frame and pad audio to match. Preserve exact stops already on the grid. Both 30 and 60 fps off-grid tests are required.
+
 ### CodeQL inventory
+
+On [PR #8 at 1052ef9](https://github.com/iamfatness/CoreVideoEdge/actions/runs/50838618854), GitHub reported zero results for C/C++, C# and JavaScript/TypeScript. C++ analysis 2454589891 used no-build extraction. The downloaded report omitted a per-file inventory, so coverage of the header remains unconfirmed. The original 29 alerts remain open on main.
+
+The [first Windows run](https://github.com/iamfatness/CoreVideoEdge/actions/runs/50838626605) passed the native suite but Server 2022 denied deletion of a mapped preview in one managed test. The publisher now invalidates and renames a retired mapping before removal. Both suites exercise reuse while the old reader is still mapped. Repeat hosted validation including audit and smoke.
 
 All 29 findings on `main` at `2193395` were open at review. Each row maps the original line and column in `native/zoom-engine/third_party/miniaudio/miniaudio.h` to the edited lines in `2a43779`. Rows 20 and 21 cover separate expressions. This is source reconciliation only. Verify C++ extraction and each alert state after integration. Never dismiss an alert to satisfy this list.
 

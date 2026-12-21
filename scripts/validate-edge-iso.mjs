@@ -109,6 +109,8 @@ writeFileSync(configPath, JSON.stringify({ displayName: 'CoreVideo Edge (validat
 
 const env = { ...process.env };
 if (fake) {
+  // Give each synthetic node a private preview root, even across node versions.
+  env.LOCALAPPDATA = join(outDir, 'profile');
   env.COREVIDEO_FAKE_ENGINE_PARTICIPANTS = '9';
   env.COREVIDEO_FAKE_NO_CHURN = '1';
   env.COREVIDEO_FAKE_CLAP_MS = '2000';

@@ -42,12 +42,12 @@ class MappedFile {
  public:
   ~MappedFile() { close(); }
   bool open(const std::filesystem::path& path, std::size_t bytes) {
-    path_ = path;
 #if defined(_WIN32)
     file_ = CreateFileW(path.wstring().c_str(), GENERIC_READ | GENERIC_WRITE,
                         FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE, nullptr, CREATE_ALWAYS,
                         FILE_ATTRIBUTE_TEMPORARY, nullptr);
     if (file_ == INVALID_HANDLE_VALUE) return false;
+    path_ = path;
     mapping_ = CreateFileMappingW(file_, nullptr, PAGE_READWRITE, 0, static_cast<DWORD>(bytes), nullptr);
     if (!mapping_) { close(); return false; }
     view_ = static_cast<std::uint8_t*>(MapViewOfFile(mapping_, FILE_MAP_ALL_ACCESS, 0, 0, bytes));
@@ -55,6 +55,7 @@ class MappedFile {
 #else
     fd_ = ::open(path.c_str(), O_RDWR | O_CREAT | O_TRUNC, 0600);
     if (fd_ < 0) return false;
+    path_ = path;
     if (ftruncate(fd_, static_cast<off_t>(bytes)) != 0) { close(); return false; }
     void* p = mmap(nullptr, bytes, PROT_READ | PROT_WRITE, MAP_SHARED, fd_, 0);
     if (p == MAP_FAILED) { close(); return false; }
@@ -65,6 +66,14 @@ class MappedFile {
     return true;
   }
   void close() {
+    // A monitor may still hold a mapping after the slot is removed or
+    // immediately reused. Invalidate the old header and clear guest pixels.
+    if (view_) {
+      *reinterpret_cast<volatile std::uint32_t*>(view_ + 8) = 1;
+      std::atomic_thread_fence(std::memory_order_release);
+      std::memset(view_, 0, 8);
+      std::memset(view_ + 12, 0, bytes_ - 12);
+    }
 #if defined(_WIN32)
     if (view_) UnmapViewOfFile(view_);
     if (mapping_) CloseHandle(mapping_);
@@ -79,7 +88,15 @@ class MappedFile {
     view_ = nullptr;
     if (!path_.empty()) {
       std::error_code ec;
-      std::filesystem::remove(path_, ec);  // unrouted: the file goes away
+#if defined(_WIN32)
+      // Server 2022 can refuse deletion of a live mapping even with
+      // FILE_SHARE_DELETE. Rename first so a new route can use this slot.
+      static std::atomic<unsigned long> sequence{0};
+      auto retired = path_;
+      retired += L".retired-" + std::to_wstring(++sequence);
+      if (MoveFileW(path_.c_str(), retired.c_str())) path_ = std::move(retired);
+#endif
+      std::filesystem::remove(path_, ec);  // retry remaining files at stop
       path_.clear();
     }
   }
@@ -154,9 +171,18 @@ bool PreviewPublisher::start(const std::filesystem::path& dir, std::string& erro
   // Folders left by node processes that no longer run (a crash) are swept;
   // a folder whose files are still open is in use and stays.
 #if defined(_WIN32)
-  if (dir.has_parent_path()) {
+  if (dir == defaultDir()) {
     for (const auto& entry : std::filesystem::directory_iterator(dir.parent_path(), ec)) {
-      if (entry.path() != dir) std::filesystem::remove_all(entry.path(), ec);  // in-use files refuse
+      const auto name = entry.path().filename().wstring();
+      if (entry.path() == dir || name.empty() || name.size() > 10 ||
+          name.find_first_not_of(L"0123456789") != std::wstring::npos) continue;
+      const auto pid = std::wcstoull(name.c_str(), nullptr, 10);
+      if (!pid || pid > MAXDWORD) continue;
+      if (HANDLE process = OpenProcess(SYNCHRONIZE, FALSE, static_cast<DWORD>(pid))) {
+        CloseHandle(process);
+      } else if (GetLastError() == ERROR_INVALID_PARAMETER) {
+        std::filesystem::remove_all(entry.path(), ec);
+      }
     }
     ec.clear();
   }
@@ -209,13 +235,13 @@ void PreviewPublisher::run() {
       prefix = shmPrefix_;
       wanted = wanted_;
     }
-    // Reconcile: drop slots no longer routed (or re-bound to another uuid).
+    // Retire the mapping on any binding change, even with the same slot UUID.
     for (auto it = slots_.begin(); it != slots_.end();) {
       const auto match = std::find_if(wanted.begin(), wanted.end(), [&](const PreviewSlot& w) {
-        return w.slot == it->first && w.sourceUuid == it->second->spec.sourceUuid;
+        return w == it->second->spec;
       });
       if (match == wanted.end()) it = slots_.erase(it);
-      else { it->second->spec.participantId = match->participantId; ++it; }
+      else ++it;
     }
     for (const auto& w : wanted) {
       if (slots_.count(w.slot)) continue;

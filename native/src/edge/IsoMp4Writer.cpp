@@ -450,8 +450,15 @@ bool IsoMp4Writer::finalize(std::int64_t minimumEnd100ns, std::string& error) {
   std::string firstError;
   // One common end for both tracks: the later of the two, and at least the
   // take's stop time. Video: the held last frame extends to it. Audio: silence.
-  const std::int64_t end = std::max({minimumEnd100ns, videoEnd100ns(), audioEnd100ns()});
-  if (constantRate() && !fillGridTo(gridIndex(end), firstError)) ok = false;
+  auto end = std::max({minimumEnd100ns, videoEnd100ns(), audioEnd100ns()});
+  if (constantRate()) {
+    // The last sample also needs one whole slot. Round up to the first
+    // exclusive grid boundary covering both tracks and the requested stop.
+    auto boundary = gridIndex(end);
+    if (gridPts(boundary) < end) ++boundary;
+    end = gridPts(boundary);
+    if (!fillGridTo(boundary, firstError)) ok = false;
+  }
   if (ok && !flushPendingVideo(end, firstError)) ok = false;
   const std::int64_t rate = settings_.audioSampleRate;
   const std::int64_t endFrame = (end * rate + 9'999'999) / 10'000'000;

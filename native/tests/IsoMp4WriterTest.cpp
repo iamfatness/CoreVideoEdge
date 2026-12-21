@@ -230,6 +230,25 @@ TEST(IsoMp4Writer, ConstantThirtyFromAnIrregularSourceIsOnTheGrid) {
   EXPECT_TRUE(out.find("avg_frame_rate=30/1") != std::string::npos || out.find("r_frame_rate=30/1") != std::string::npos);
 }
 
+TEST(IsoMp4Writer, OffGridStopFinishesAWholeFrameAtBothConstantRates) {
+  MfScope mf;
+  for (int fps : {30, 60}) {
+    IsoMp4Writer writer;
+    IsoWriterSettings settings;
+    settings.hardwareEncode = false;
+    settings.width = 640;
+    settings.height = 360;
+    settings.constantFps = fps;
+    std::string error;
+    const auto path = testDir() / ("writer-tail-" + std::to_string(fps) + ".mp4");
+    ASSERT_TRUE(writer.open(path, settings, error));
+    ASSERT_TRUE(writer.writeSilence(48000, error));
+    ASSERT_TRUE(writer.finalize(10'040'000, error));
+    EXPECT_EQ(writer.videoEnd100ns(), (fps + 1) * 10'000'000LL / fps);
+    EXPECT_EQ(writer.audioEnd100ns(), writer.videoEnd100ns());
+  }
+}
+
 TEST(IsoMp4Writer, A720pRecordFormatWritesA720pFile) {
   MfScope mf;
   const auto path = testDir() / "writer-720.mp4";

@@ -8,6 +8,8 @@ file in the same change as any substantive work.
 - Track test evidence and unresolved release gates in
   `docs/RECORDING-PROGRESS.md`. Run `node --test scripts/tests/validator-control.test.mjs`
   when changing validation. Never publish run directories or real-meeting logs.
+  Test preview retirement with an active mapped reader on Windows Server as
+  well as Windows 11. A slot may be reused before the monitor polls again.
 
 - Recording reliability is proposed in
   `docs/superpowers/specs/2026-12-21-recording-reliability-design.md`.

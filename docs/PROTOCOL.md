@@ -260,9 +260,10 @@ app can draw the Monitor without touching Zoom or the engine. One file per
 slot, memory-mapped, portable (Windows file mapping / POSIX `mmap`):
 
 `<previewDir>/slot-<N>.cvp` (N = 1..8), created when the slot is routed,
-deleted when it is unrouted (best effort: on Windows a file a reader still has
-mapped is removed once the reader lets go; readers must treat a heartbeat that
-stops as "not publishing"). Little-endian, fixed size:
+retired on unroute or participant change. Release invalid mappings even if the
+same pathname already exists again. Windows may defer removal of a cleared,
+renamed file until cleanup after unmapping. Treat a stopped heartbeat as
+"not publishing". Little-endian, fixed size:
 
 | Offset | Type | Field |
 |---|---|---|
