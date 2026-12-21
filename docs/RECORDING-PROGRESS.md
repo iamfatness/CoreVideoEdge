@@ -153,6 +153,10 @@ A fresh 854d688 node discovered the earlier pending hour once, as incomplete. In
 
 The diagnostic build passed 159 native and 212 managed tests. On retry both files verified with 108,002 video frames and 168,751 audio frames each. Two fresh processes each discovered the pending take exactly once as incomplete. All original SHA-256 hashes matched before and after verification. The cause of the first partial result remains unconfirmed. A successful decode does not change the journal outcome.
 
+### Recovery results on the desktop
+
+Three tests initially reproduced misleading success displays after a refresh with a reused ID, a rejected retry and a verified playback copy from a partial original. The desktop now binds the reply to the catalog entry, job and operation, labels the two sets of tracks separately and shows only known decoder failure codes. The original journal status stays unchanged. Two further cases exercise mismatched job updates and cancellation of work without an associated entry. The local Windows SDK build passed all 159 native and 217 managed tests. Physical drive loss and operator review remain open.
+
 ## 07 · Guest confirmation and isolation
 
 - Hosted Windows and all three CodeQL checks passed at aa8afac. The local SDK build with rebind passed 145 native, 204 managed and seven harness tests. The isolated lab passed four interruption windows and injected disk-full. Tests cover duplicate names, persistent ID conflict, a rename, an obsolete roster, a stale take, an assigned guest and cancellation. Comms tests exercise losing a recipient, role or virtual microphone and dropping local key renewals during a room move.

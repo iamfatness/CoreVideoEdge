@@ -112,7 +112,7 @@ public sealed record EdgeComms(
     long SendErrors,
     IReadOnlyList<string> Log);
 
-public sealed record DecodedTrack(bool Decoded, long? EndpointUs, long Frames, JsonElement Format)
+public sealed record DecodedTrack(bool Decoded, long? EndpointUs, long Frames, JsonElement Format, string? Failure = null)
 {
     public string Kind => Format.ValueKind == JsonValueKind.Object && Format.TryGetProperty("codec_type", out var kind)
         && kind.ValueKind == JsonValueKind.String ? kind.GetString() ?? "track" : "track";

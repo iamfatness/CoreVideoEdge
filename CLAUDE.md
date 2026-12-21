@@ -5,6 +5,10 @@ file in the same change as any substantive work.
 
 ## Scope
 
+- Tie a recovery result to the accepted job, operation and selected catalog
+  entry. A refreshed catalog can reuse a take ID. Show original and copy
+  tracks separately and keep loss unknown after an interruption.
+
 - Measure journal submission through durable flush, including queue time.
   Exercise both journal and journal-queue in the isolated lab. Keep actual
   final ten-minute medians for shows that end between sampling windows.

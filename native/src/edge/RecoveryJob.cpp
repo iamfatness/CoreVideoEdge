@@ -255,9 +255,11 @@ void RecoveryJob::run() {
         disks_ == "unknown" ? "Hashes match. Disk independence unknown. Verify the destination." :
         "Hashes match on different disks. Rehearse an independent recorder separately.");
   }
-  publish(all ? "verified" : "partial", all
-      ? "Both tracks decoded in each file. Check gaps and duration separately."
-      : "At least one file is missing, unreadable or incomplete. Review each result.");
+  if (!all)
+    return publish("partial", "At least one file is missing, unreadable or incomplete. Review each result.");
+  publish("verified", copying
+      ? "Both tracks decoded in each recovery copy. Check the originals, gaps and duration separately."
+      : "Both tracks decoded in each original. Check gaps and duration separately.");
 }
 
 }  // namespace corevideo::edge

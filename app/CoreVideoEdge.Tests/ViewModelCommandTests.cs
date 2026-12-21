@@ -200,6 +200,117 @@ public sealed class ViewModelCommandTests
         Assert.False(recovery.HasCopy);
     }
 
+    private static (MainViewModel Vm, RecordingNode Node, EdgeState Done) RecoveryCase()
+    {
+        var (vm, node, _) = Make();
+        node.Reply = cmd => cmd == "list-recovery"
+            ? new(true, null, new RecoveryListing([
+                new RecoveryTake(@"D:\Source", "incomplete", "A", ["ISO-01-Test.mp4"], null, null, false)
+              ], 0, 0, false))
+            : new(true, null, JobId: "job-1");
+        ((FakeShell)vm.Shell).Picked = @"E:\Copy";
+        vm.Apply(EdgeState.Parse("""{"capabilities":{"recoveryCatalog":1,"mediaJobs":1}}"""));
+        return (vm, node, EdgeState.Parse("""
+            {"capabilities":{"recoveryCatalog":1,"mediaJobs":1},
+            "mediaJob":{"jobId":"job-1","takeId":"A","operation":"recover-copy","status":"verified",
+              "destination":"E:\\Copy","files":[{"file":"ISO-01-Test.mp4","status":"verified",
+              "source":{"status":"partial","tracks":[
+                {"decoded":false,"frames":8,"endpointUs":250000,"format":{"codec_type":"video"},"failure":"deadline"},
+                {"decoded":false,"frames":0,"format":{"codec_type":"audio"},"failure":"PRIVATE-CANARY"}]},
+              "copy":{"status":"verified","tracks":[
+                {"decoded":true,"frames":8,"endpointUs":250000,"format":{"codec_type":"video"}},
+                {"decoded":true,"frames":8,"endpointUs":250000,"format":{"codec_type":"audio"}}]}}]}}
+            """));
+    }
+
+    [Fact]
+    public async Task EarlyRecoveryResultSeparatesOriginalFromDecodedCopy()
+    {
+        var (vm, node, done) = RecoveryCase();
+        var recovery = vm.Record.Recovery;
+        node.Reply = _ => { vm.Apply(done); return new(true, null, JobId: "job-1"); };
+        await recovery.Recover.ExecuteAsync();
+        Assert.False(recovery.JobRunning);
+        Assert.True(recovery.HasCopy);
+        Assert.Contains("Recovery copy decoded", recovery.Details);
+        Assert.Contains("loss is unknown", recovery.Details);
+        Assert.Contains("Original video", recovery.JobText);
+        Assert.Contains("partial", recovery.JobText);
+        Assert.Contains("deadline", recovery.JobText);
+        Assert.DoesNotContain("PRIVATE-CANARY", recovery.JobText);
+        Assert.Contains("Copy video", recovery.JobText);
+    }
+
+    [Fact]
+    public async Task CatalogRefreshDiscardsCachedResultEvenWithIdenticalTakeId()
+    {
+        var (vm, node, done) = RecoveryCase();
+        var recovery = vm.Record.Recovery;
+        await recovery.Recover.ExecuteAsync();
+        vm.Apply(done);
+        Assert.True(recovery.HasCopy);
+        var different = recovery.Selected! with { Directory = @"D:\Different" };
+        node.Reply = _ => new(true, null, new RecoveryListing([different], 0, 0, false));
+        await recovery.Refresh.ExecuteAsync();
+        vm.Apply(done);
+        Assert.Equal(@"D:\Different", recovery.Selected?.Directory);
+        Assert.Empty(recovery.JobText);
+        Assert.False(recovery.HasCopy);
+        Assert.Contains("unverified", recovery.Details);
+    }
+
+    [Fact]
+    public async Task RejectedRetryCannotReviveAnEarlierSuccess()
+    {
+        var (vm, node, done) = RecoveryCase();
+        var recovery = vm.Record.Recovery;
+        await recovery.Recover.ExecuteAsync();
+        vm.Apply(done);
+        Assert.True(recovery.HasCopy);
+        node.Reply = _ => new(false, "Source unavailable");
+        await recovery.Verify.ExecuteAsync();
+        vm.Apply(done);
+        Assert.Equal("Source unavailable", recovery.Message);
+        Assert.Empty(recovery.JobText);
+        Assert.Contains("unverified", recovery.Details);
+        Assert.False(recovery.OpenCopy.CanExecute(null));
+    }
+
+    [Fact]
+    public async Task VerificationWaitsForMatchingOperationAndJob()
+    {
+        var (vm, node, done) = RecoveryCase();
+        var recovery = vm.Record.Recovery;
+        node.Reply = _ => new(true, null, JobId: "job-2");
+        await recovery.Verify.ExecuteAsync();
+        vm.Apply(done);
+        vm.Apply(done with { MediaJob = done.MediaJob! with { JobId = "job-2" } });
+        Assert.True(recovery.JobRunning);
+        Assert.False(recovery.HasCopy);
+        var verify = new MediaJobState("job-2", "A", "verify-take", "verified", "", null, null,
+            [new("ISO-01-Test.mp4", "verified", done.MediaJob.Files[0].Copy, null)]);
+        vm.Apply(done with { MediaJob = verify });
+        Assert.False(recovery.JobRunning);
+        Assert.Contains("Original tracks decoded", recovery.Details);
+        Assert.Contains("loss is unknown", recovery.Details);
+    }
+
+    [Fact]
+    public async Task UnmatchedActiveJobCanBeCancelledWithoutAttributingItsResult()
+    {
+        var (vm, node, done) = RecoveryCase();
+        var recovery = vm.Record.Recovery;
+        vm.Apply(done with { MediaJob = done.MediaJob! with { Status = "checking-copy" } });
+        Assert.False(recovery.Refresh.CanExecute(null));
+        await recovery.CancelJob.ExecuteAsync();
+        Assert.Equal("""{"cmd":"cancel-job","jobId":"job-1"}""", node.Sent.Last());
+        vm.Apply(done);
+        Assert.False(recovery.JobRunning);
+        Assert.False(recovery.HasCopy);
+        Assert.Empty(recovery.JobText);
+        Assert.Contains("unverified", recovery.Details);
+    }
+
     [Fact]
     public async Task PlanUsesWholeMinutesBinaryReserveAndTheCurrentRevision()
     {
