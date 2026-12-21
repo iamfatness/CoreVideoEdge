@@ -272,6 +272,8 @@ On the dev box `scripts\build.ps1` fails on vcvars stderr; build from a
 Use `scripts\package-release.ps1` for an unsigned local trial (README "Windows beta").
 Install only on disposable Windows. The hosted drill uses SDK-free fixtures.
 A self-signed test beta requires explicit opt-in and a clean, qualified commit.
+See docs/TEST-BETA.md for the private evidence format. The release audit checks
+all 29 fixed alerts on main and exact remote bytes. Never upload a build tree.
 Run it from PowerShell, not Git Bash (Bash drops `ProgramFiles(x86)`, so
 vswhere/NSIS discovery fails). It works around the vcvars-stderr failure
 above itself. `corevideo://` is shared with CoreVideo Pro (HKCU, registered at

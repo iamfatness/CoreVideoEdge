@@ -50,6 +50,7 @@ function Invoke-Native([scriptblock]$block, [string]$what) {
 $commit = (git rev-parse HEAD).Trim()
 $short = $commit.Substring(0, 7)
 $dirty = git status --porcelain
+if ($LASTEXITCODE) { Fail 'Cannot establish working tree status.' }
 if ($dirty -and -not $AllowDirty) { Fail "the working tree is not clean; commit first (or -AllowDirty for a local trial)" }
 $signer = $null
 $signTool = $null
@@ -57,9 +58,15 @@ $label = 'unsigned local qualification'
 if ($SelfSignedTestBeta) {
   if ($SkipTests -or $AllowDirty -or $dirty -or $env:CI) { Fail 'Test signing requires a clean, fully tested local build.' }
   if ($ReleaseId -cnotmatch "^test-beta-[0-9]{4}-[0-9]{2}-[0-9]{2}-$($short)$") { Fail 'Choose test-beta-YYYY-MM-DD-<short SHA> explicitly.' }
+  $tag = git tag --list $ReleaseId
+  if ($LASTEXITCODE -or $tag) { Fail 'Local tag check failed or ID is already used.' }
+  $remote = git ls-remote --tags origin "refs/tags/$ReleaseId"
+  if ($LASTEXITCODE -or $remote) { Fail 'Remote tag check failed or ID is already used.' }
   $signer = (Get-EdgeTestSigner).Thumbprint
   $signTool = Get-EdgeSignTool
   $label = 'self-signed test beta - not publicly trusted'
+} elseif ($ReleaseId -and $ReleaseId -cnotmatch '^local-') {
+  Fail 'Unsigned trials require a local- build ID.'
 } elseif (!$ReleaseId) {
   $ReleaseId = "local-$short-$(Get-Date -Format 'yyyyMMddHHmmss')"
 }
@@ -185,58 +192,8 @@ if ($signer) {
 }
 
 # ---------------------------------------------------------------- gates
-function Test-Payload([string]$dir, [string]$label) {
-  Step "gates on the $label copy"
-  $node = Join-Path $dir 'corevideo-edge.exe'
-
-  $v = & $node --version
-  if ($LASTEXITCODE -ne 0 -or "$v" -notmatch '^corevideo-edge ') { Fail "$label node --version failed: $v" }
-  Write-Host "  node: $v"
-
-  # The node + fake engine answer a state request, then quit on stdin EOF.
-  $psi = New-Object System.Diagnostics.ProcessStartInfo
-  $psi.FileName = $node
-  $psi.Arguments = '--fake'
-  $psi.WorkingDirectory = $dir
-  $psi.UseShellExecute = $false
-  $psi.RedirectStandardInput = $true
-  $psi.RedirectStandardOutput = $true
-  $psi.RedirectStandardError = $true
-  $psi.CreateNoWindow = $true
-  $p = [System.Diagnostics.Process]::Start($psi)
-  $errTask = $p.StandardError.ReadToEndAsync()
-  $p.StandardInput.WriteLine('{"cmd":"state","id":"gate"}')
-  $p.StandardInput.Flush()
-  $sawState = $false; $sawEngine = $false
-  $deadline = (Get-Date).AddSeconds(20)
-  while ((Get-Date) -lt $deadline -and -not ($sawState -and $sawEngine)) {
-    $readTask = $p.StandardOutput.ReadLineAsync()
-    if (-not $readTask.Wait(5000)) { break }
-    $line = $readTask.Result
-    if ($null -eq $line) { break }
-    if ($line -match '"type"\s*:\s*"state"') {
-      $sawState = $true
-      if ($line -match '"engineKind"\s*:\s*"fake"') { $sawEngine = $true }
-    }
-  }
-  $p.StandardInput.Close()
-  if (-not $p.WaitForExit(15000)) { $p.Kill(); Fail "$label node did not quit on stdin EOF" }
-  if ($p.ExitCode -ne 0) { Fail 'Node exited with an error.' }
-  if (-not $sawState) { Fail "$label node sent no state line. stderr: $($errTask.Result)" }
-  if (-not $sawEngine) { Fail "$label node never reported the fake engine. stderr: $($errTask.Result)" }
-  Write-Host "  node + fake engine: state OK, clean exit ($($p.ExitCode))"
-
-  # The self-contained app starts and renders a real screen without a window.
-  $png = Join-Path $out "gate-$label-routing.png"
-  $fixture = Join-Path $repo 'docs\screenshots\fixtures\state-in-meeting.json'
-  $app = Start-Process -FilePath (Join-Path $dir 'CoreVideoEdge.exe') -ArgumentList @('--screenshot', "`"$fixture`"", 'routing', "`"$png`"") `
-    -WorkingDirectory $dir -PassThru -Wait -WindowStyle Hidden
-  if ($app.ExitCode -ne 0 -or -not (Test-Path $png) -or (Get-Item $png).Length -lt 10000) {
-    Fail "$label app could not render the Routing screen (exit $($app.ExitCode))"
-  }
-  Write-Host "  app: rendered Routing headlessly ($([math]::Round((Get-Item $png).Length / 1KB)) KB)"
-}
-Test-Payload $stage 'staged'
+. (Join-Path $PSScriptRoot 'lib\launch-check.ps1')
+Test-EdgeLaunch $stage 'staged' $repo $out
 
 # ---------------------------------------------------------------- manifest
 Step 'manifest, zip, installer'
@@ -265,6 +222,7 @@ $manifest = [ordered]@{
   payloadBytes   = ($files | Measure-Object Length -Sum).Sum
   executables    = $exeHashes
   testsRun       = (-not $SkipTests)
+  dirty          = [bool]$dirty
 }
 $manifestJson = $manifest | ConvertTo-Json -Depth 6
 $utf8 = New-Object System.Text.UTF8Encoding($false)
@@ -297,6 +255,12 @@ foreach ($asset in $zip, $setup, (Join-Path $out 'build-manifest.json')) {
   [IO.File]::WriteAllText("$asset.sha256", "$hash  $(Split-Path $asset -Leaf)`n", $utf8)
 }
 
+if ($signer) {
+  $finalHead = git rev-parse HEAD
+  if ($LASTEXITCODE -or $finalHead -cne $commit) { Fail 'HEAD changed while packaging.' }
+  $finalDirty = git status --porcelain
+  if ($LASTEXITCODE -or $finalDirty) { Fail 'Working tree changed while packaging.' }
+}
 Step 'done'
 Get-ChildItem $out -File | Where-Object { $_.Extension -in '.zip', '.exe', '.sha256', '.json' } |
   ForEach-Object { '{0,-60} {1,8:N1} MB' -f $_.Name, ($_.Length / 1MB) }
