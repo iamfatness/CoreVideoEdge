@@ -1,6 +1,7 @@
 #include "rpc/Json.h"
 
 #include <cctype>
+#include <charconv>
 #include <cmath>
 #include <limits>
 #include <iomanip>
@@ -15,28 +16,27 @@ const Json::Array kEmptyArray;
 const Json::Object kEmptyObject;
 const std::string kEmptyString;
 
-std::string escapeString(const std::string& value) {
-  std::ostringstream out;
-  out << '"';
+void appendString(std::string& out, const std::string& value) {
+  out += '"';
   for (char ch : value) {
     switch (ch) {
-      case '"': out << "\\\""; break;
-      case '\\': out << "\\\\"; break;
-      case '\n': out << "\\n"; break;
-      case '\r': out << "\\r"; break;
-      case '\t': out << "\\t"; break;
+      case '"': out += "\\\""; break;
+      case '\\': out += "\\\\"; break;
+      case '\n': out += "\\n"; break;
+      case '\r': out += "\\r"; break;
+      case '\t': out += "\\t"; break;
       default:
         if (static_cast<unsigned char>(ch) < 0x20) {
-          out << "\\u00";
+          out += "\\u00";
           constexpr char hex[] = "0123456789abcdef";
-          out << hex[(ch >> 4) & 0xf] << hex[ch & 0xf];
+          out += hex[(ch >> 4) & 0xf];
+          out += hex[ch & 0xf];
         } else {
-          out << ch;
+          out += ch;
         }
     }
   }
-  out << '"';
-  return out.str();
+  out += '"';
 }
 
 class Parser {
@@ -299,44 +299,59 @@ std::vector<std::string> Json::getStringArray(const std::string& key) const {
   return result;
 }
 
-std::string Json::stringify() const {
-  if (isNull()) return "null";
-  if (isBool()) return std::get<bool>(value_) ? "true" : "false";
-  if (isNumber()) {
-    const double value = std::get<double>(value_);
-    if (!std::isfinite(value)) return "null";
-    // Round-trippable representation, independent of the process
-    // locale. Six-digit stream formatting changed exact template definitions
-    // and could give different revisions the same content/version hash.
-    // Preserve ordinary integer tokens for typed Int64 receivers. A double at
+namespace {
+// State, journal and manifest trees can contain hundreds of fields. Build
+// one output string and append each field directly.
+void appendJson(std::string& out, const Json& node) {
+  if (node.isNull()) { out += "null"; return; }
+  if (node.isBool()) { out += node.asBool() ? "true" : "false"; return; }
+  if (node.isNumber()) {
+    const double value = node.asNumber();
+    if (!std::isfinite(value)) { out += "null"; return; }
+    // Preserve integer tokens for typed Int64 receivers. A double at
     // LLONG_MAX rounds to 2^63, so the upper comparison must be exclusive.
     const bool integer = value >= double(std::numeric_limits<long long>::min()) &&
         value < -double(std::numeric_limits<long long>::min()) && std::trunc(value) == value;
-    std::ostringstream out; out.imbue(std::locale::classic());
-    if (integer) out << static_cast<long long>(value);
-    else out << std::setprecision(std::numeric_limits<double>::max_digits10) << value;
-    return out.str();
-  }
-  if (isString()) return escapeString((*std::get<StringValue>(value_)));
-  if (isArray()) {
-    std::string out = "[";
-    bool first = true;
-    for (const Json& item : (*std::get<ArrayValue>(value_))) {
-      if (!first) out += ",";
-      first = false;
-      out += item.stringify();
+    if (integer) {
+      char digits[32];
+      const auto result = std::to_chars(digits, digits + sizeof digits, static_cast<long long>(value));
+      out.append(digits, result.ptr);
+    } else {
+      // Preserve the round-trippable decimal format and existing hashes.
+      std::ostringstream number;
+      number.imbue(std::locale::classic());
+      number << std::setprecision(std::numeric_limits<double>::max_digits10) << value;
+      out += number.view();
     }
-    out += "]";
-    return out;
+    return;
   }
-  std::string out = "{";
+  if (node.isString()) { appendString(out, node.asString()); return; }
   bool first = true;
-  for (const auto& [key, value] : (*std::get<ObjectValue>(value_))) {
-    if (!first) out += ",";
-    first = false;
-    out += escapeString(key) + ":" + value.stringify();
+  if (node.isArray()) {
+    out += '[';
+    for (const auto& item : node.asArray()) {
+      if (!first) out += ',';
+      first = false;
+      appendJson(out, item);
+    }
+    out += ']';
+    return;
   }
-  out += "}";
+  out += '{';
+  for (const auto& [key, value] : node.asObject()) {
+    if (!first) out += ',';
+    first = false;
+    appendString(out, key);
+    out += ':';
+    appendJson(out, value);
+  }
+  out += '}';
+}
+}  // namespace
+
+std::string Json::stringify() const {
+  std::string out;
+  appendJson(out, *this);
   return out;
 }
 

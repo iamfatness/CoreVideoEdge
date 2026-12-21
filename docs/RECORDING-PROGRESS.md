@@ -149,6 +149,8 @@ On the isolated two-source lab, a quick preflight passed but a changed reading a
 
 With a clean build, add --require-rehearsal followed by a prior private results.json to a new --rehearsal command. Keep the same output root, planned duration, driver, armed slots, settings and binaries. An earlier run must cover at least 60 seconds with successful storage, measurements and the requested encoder paths. The new run still performs every check, including configuration revision through stop. No profile data is applied to the desktop or used to authorize live recording. Twelve harness tests passed, including changed profile, dirty tree, short, dropped-frame and fallback cases.
 
+Two 60 s synthetic rehearsals on the clean 4325047 tree passed with the same output root, 15-minute plan and two 1080p30 sources, one silent. The second required the first result and verified the profile match. The runs measured 39.8 and 29.2 ms maximum A/V skew and 0.8 and 0.5 ms maximum camera spread, with all 30 slates. A separate two-source stalled relay stopped recording in 64 ms. Eight sources with the longer blocked relay all decoded through about 10.91 s without reported loss. Feeds cleared in 564 ms.
+
 ## 09 · Concurrent receivers and resource observations
 
 - With two 1080p30 sources, --seconds 30 --concurrent --receiver-cycle disconnected S1 while S2 stayed connected. S1 returned during capture and both stayed connected through stop. Separate SRT and NDI runs observed all 15 slates with 31.9 and 34.9 ms worst skew respectively. Worst camera spreads were 1.3 and 0.9 ms. The receivers were local FFmpeg listeners and NDI probes. Repeat with Pro for qualification.
@@ -166,6 +168,8 @@ The first isolated heap diagnostic used 30 two-source cycles at 720p30. Every cy
 A separate 720p30 lab retest asked Windows to optimize only the node's default heap on the drain worker after stop. Private bytes rose 3,637,248 to 3,801,088 in ten cycles (+4.5 percent) and 3,571,712 to 3,903,488 in a new 30-cycle run (+9.3 percent). The latter ended with 1,611,822 allocated bytes, 2,502,656 committed bytes, nine threads and 130 handles. Both tests passed the original thresholds. The production implementation checks that writers are released first. Retest at 1080p30. No claim of long-run stability.
 
 On the regular c0d5935 node, 30 two-source 1080p30 cycles returned 130 handles on every idle sample. All writers exited and media decoded. Private bytes rose 3,665,920 to 4,059,136 (+10.7 percent, **fail**), with a peak of 4,096,000. Keep the ten percent gate. Reclamation alone has not consistently returned to baseline.
+
+A local allocation counter compared 1,000 serializations of the same 6,940-byte synthetic eight-slot status document, compiled with MSVC /O2. Writing fields into a single output reduced counted C++ allocation calls from 2,835,002 to 119,002 and total requested bytes from 139,769,064 to 30,806,064. Output hashes matched. This experiment measures temporary allocations only. It cannot prove a reduction in idle process memory. The updated local build passed 153 native and 212 managed tests including nested strings, integer boundaries and exact decimal round trips.
 
 ### Load retests after d6435de
 

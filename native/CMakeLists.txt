@@ -171,6 +171,7 @@ endif()
 enable_testing()
 add_executable(corevideo-edge-tests
   tests/TestMain.cpp
+  tests/JsonWriteTest.cpp
   tests/MeetingInputTest.cpp
   tests/SubscriptionPolicyTest.cpp
   tests/IsoAudioTimelineTest.cpp

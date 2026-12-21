@@ -38,6 +38,8 @@ file in the same change as any substantive work.
   Keep local QA data private. Reject missing samples, encoder mismatches
   and changed profiles. A short generated run cannot qualify a show.
 
+- Keep JSON token bytes stable when optimizing status emission. Exercise
+  escapes, integer boundaries, decimal round trips and the take journal.
 - Only request heap reclamation on the drain worker after writers exit.
   Keep memory thresholds independent of the allocator hint.
 
