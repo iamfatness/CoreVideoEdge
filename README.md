@@ -88,7 +88,7 @@ SHA-256 file. The packaging command never installs software or uploads files.
 
 The [qualification log](docs/RECORDING-PROGRESS.md) tracks the release gates.
 Use the [test beta checklist](docs/TEST-BETA.md) for publication and verification.
-Only after sign-off, use `-SelfSignedTestBeta -ReleaseId test-beta-YYYY-MM-DD-<sha7>`
+Only after sign-off, use `-SelfSignedTestBeta -Evidence $privateEvidencePath -ReleaseId test-beta-YYYY-MM-DD-<sha7>`
 with an unused ID for the tested commit. The local CoreVideo test certificate
 signs the Edge executables, owned managed assemblies, uninstaller and installer.
 **This test certificate is self-signed. Windows may warn about the publisher.**

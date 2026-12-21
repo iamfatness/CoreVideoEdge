@@ -320,6 +320,8 @@ On the dev box `scripts\build.ps1` fails on vcvars stderr; build from a
 Use `scripts\package-release.ps1` for an unsigned local trial (README "Windows beta").
 Install only on disposable Windows. The hosted drill uses SDK-free fixtures.
 A self-signed test beta requires explicit opt-in and a clean, qualified commit.
+Run scripts/tests/qualification.ps1 to exercise both signing and publication
+checks without credentials. Keep actual evidence outside the checkout.
 See docs/TEST-BETA.md for the private evidence format. The release audit checks
 all 29 fixed alerts on main and exact remote bytes. Never upload a build tree.
 Run it from PowerShell, not Git Bash (Bash drops `ProgramFiles(x86)`, so

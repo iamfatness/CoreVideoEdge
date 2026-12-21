@@ -75,7 +75,9 @@ jobs:
       - name: Check synthetic room confirmation and every paired slate
         run: node scripts/validate-edge-iso.mjs --sources 2 --seconds 25 --format 720/30 --room-move --out build/qa
       - name: Test release asset validation with dummy files
-        run: ./scripts/tests/beta-assets.ps1
+        run: |
+          ./scripts/tests/beta-assets.ps1
+          ./scripts/tests/qualification.ps1
       - name: Exercise NSIS on this disposable runner with SDK-free fixtures
         run: |
           $compiler = Join-Path ([Environment]::GetFolderPath('ProgramFilesX86')) 'NSIS\makensis.exe'

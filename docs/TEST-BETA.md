@@ -9,6 +9,20 @@
 3. Complete the recording, interruption, recovery, load, hour, authorized full-show Zoom and actual Pro receiver checks. Use the [paired slate worksheet](PAIRED-SLATES.md) to compare actual media. Record the agreed drift limits, exact profile, independent recording, editorial import, diagnostics policy, exceptions and separate engineering and production decisions privately. Stop if any gate fails or evidence is missing.
 4. Only after approval choose an unused test-beta-YYYY-MM-DD-sha7 identifier. Check local tags, remote tags, published releases and drafts. Build from the exact clean commit with the explicit signing option in the [README](../README.md). Never reuse a failed ID.
 
+## Prepare the private record
+
+On the clean integrated commit, use PowerShell 7 and a private directory outside the checkout. To start a new record, set `$privateEvidencePath` to a new file in that directory. This command refuses to overwrite an existing record.
+
+```powershell
+. ./scripts/lib/qualification.ps1
+New-EdgeQualificationRecord (git rev-parse HEAD) | ConvertTo-Json -Depth 6 |
+  Out-File -LiteralPath $privateEvidencePath -NoClobber -Encoding utf8NoBOM
+```
+
+All gates start untested. Leave the release ID blank until the trial, live gates and approvals pass. Then enter the unused ID and independently checked signer. Pass `-Evidence $privateEvidencePath` to the packaging command. Before signing, the script checks the integrated GitHub results and each gate except `signatures` and `publicAssets`. Use the disposable trial results for installation checks at this stage. No certificate can substitute for a witnessed live rehearsal.
+
+Preserve the trial evidence. Add signed retest results, approvals for distribution, final hashes and public notes before publication. The release command requires all 28 gates, including both outstanding artifact checks, and repeats the GitHub checks.
+
 ## Verify signed files
 
 Use a fresh disposable Windows x64 snapshot. Verify the expected signer independently of the manifest. Hash the installer, ZIP and manifest. Verify the final installer and all seven Edge binaries in the ZIP and installed directory, plus the installed uninstaller. The archive itself is covered by its SHA-256 file. Check file counts and hashes against the reviewed manifest. Repeat installation, launch, recording, upgrade, rollback, locked-file and uninstall gates on the signed candidate. Compare to the earlier trial and repeat affected qualification if any functional difference appears. A changed commit invalidates the approvals.

@@ -26,6 +26,7 @@ param(
   [version]$RuntimeVersion = '10.0.16',
   [switch]$SkipTests,
   [switch]$SelfSignedTestBeta,
+  [string]$Evidence,
   [switch]$AllowDirty
 )
 $ErrorActionPreference = 'Stop'
@@ -58,11 +59,14 @@ $label = 'unsigned local qualification'
 if ($SelfSignedTestBeta) {
   if ($SkipTests -or $AllowDirty -or $dirty -or $env:CI) { Fail 'Test signing requires a clean, fully tested local build.' }
   if ($ReleaseId -cnotmatch "^test-beta-[0-9]{4}-[0-9]{2}-[0-9]{2}-$($short)$") { Fail 'Choose test-beta-YYYY-MM-DD-<short SHA> explicitly.' }
-  $tag = git tag --list $ReleaseId
-  if ($LASTEXITCODE -or $tag) { Fail 'Local tag check failed or ID is already used.' }
+  if (!$Evidence) { Fail 'Supply approved private qualification evidence before test signing.' }
+  . (Join-Path $PSScriptRoot 'lib\qualification.ps1')
+  $review = Get-Content -LiteralPath $Evidence -Raw | ConvertFrom-Json
+  $signer = (Get-EdgeTestSigner).Thumbprint
+  Assert-EdgeQualification $review $commit $ReleaseId $signer -BeforeSigning
+  Assert-EdgeIntegratedCandidate $commit $ReleaseId
   $remote = git ls-remote --tags origin "refs/tags/$ReleaseId"
   if ($LASTEXITCODE -or $remote) { Fail 'Remote tag check failed or ID is already used.' }
-  $signer = (Get-EdgeTestSigner).Thumbprint
   $signTool = Get-EdgeSignTool
   $label = 'self-signed test beta - not publicly trusted'
 } elseif ($ReleaseId -and $ReleaseId -cnotmatch '^local-') {
