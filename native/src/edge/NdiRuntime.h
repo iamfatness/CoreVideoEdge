@@ -56,6 +56,7 @@ struct Api {
   void* (*sendCreate)(const SendCreate*) = nullptr;
   void (*sendDestroy)(void*) = nullptr;
   void (*sendVideo)(void*, const Video*) = nullptr;
+  void (*sendVideoAsync)(void*, const Video*) = nullptr;
   void (*sendAudio)(void*, const Audio*) = nullptr;
   int (*sendConnections)(void*, std::uint32_t) = nullptr;
   void* (*findCreate)(const FindCreate*) = nullptr;

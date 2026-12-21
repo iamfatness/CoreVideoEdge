@@ -62,7 +62,10 @@ class NdiSink final : public FeedSink {
  public:
   explicit NdiSink(std::string name) : name_(std::move(name)) {}
   ~NdiSink() override {
-    if (api_ && instance_) api_->sendDestroy(instance_);
+    if (api_ && instance_) {
+      if (api_->sendVideoAsync && frames_) api_->sendVideoAsync(instance_, nullptr);
+      api_->sendDestroy(instance_);
+    }
   }
   bool open(std::string& error) override {
     api_ = ndi::load(error);
@@ -80,11 +83,16 @@ class NdiSink final : public FeedSink {
   }
   void video(const std::uint8_t* i420, int w, int h) override {
     const size_t yLen = static_cast<size_t>(w) * h;
-    buffer_.resize(yLen + yLen / 2);
+    // The runtime owns the previous picture until the NEXT async send
+    // returns. Two fixed slots bound retained pictures, with no backlog.
+    auto& picture = pictures_[api_->sendVideoAsync ? frames_ % 2 : 0];
+    auto& buffer = picture.pixels;
+    buffer.resize(yLen + yLen / 2);
     const auto& t = lut();
-    for (size_t i = 0; i < yLen; ++i) buffer_[i] = t.y[i420[i]];
-    for (size_t i = yLen; i < yLen + yLen / 2; ++i) buffer_[i] = t.c[i420[i]];
-    ndi::Video frame{};
+    for (size_t i = 0; i < yLen; ++i) buffer[i] = t.y[i420[i]];
+    for (size_t i = yLen; i < yLen + yLen / 2; ++i) buffer[i] = t.c[i420[i]];
+    auto& frame = picture.descriptor;
+    frame = {};
     frame.width = w;
     frame.height = h;
     frame.fourcc = ndi::kFourccI420;
@@ -93,10 +101,11 @@ class NdiSink final : public FeedSink {
     frame.aspect = static_cast<float>(w) / static_cast<float>(h);
     frame.frameFormat = 1;
     frame.timecode = ndi::kTimecodeSynthesize;
-    frame.data = buffer_.data();
+    frame.data = buffer.data();
     frame.stride = w;
     frame.metadata = (++frames_ % 30 == 1) && !metadata_.empty() ? metadata_.c_str() : nullptr;
-    api_->sendVideo(instance_, &frame);
+    if (api_->sendVideoAsync) api_->sendVideoAsync(instance_, &frame);
+    else api_->sendVideo(instance_, &frame);
   }
   void audio(const float* stereo, int frames) override {
     planar_.resize(static_cast<size_t>(frames) * 2);
@@ -119,7 +128,11 @@ class NdiSink final : public FeedSink {
   std::string name_;
   const ndi::Api* api_ = nullptr;
   void* instance_ = nullptr;
-  std::vector<std::uint8_t> buffer_;
+  struct Picture {
+    ndi::Video descriptor{};
+    std::vector<std::uint8_t> pixels;
+  };
+  std::array<Picture, 2> pictures_;
   std::vector<float> planar_;
   std::string metadata_;
   std::uint64_t frames_ = 0;
@@ -135,6 +148,7 @@ struct FeedSender::Worker {
   std::unique_ptr<FeedSink> sink;
   std::thread thread;
   std::atomic<bool> running{true};
+  std::atomic<bool> finished{false};
   mutable std::mutex healthMutex;
   FeedHealth health;
 
@@ -156,6 +170,7 @@ struct FeedSender::Worker {
       core::nativeLogf("[feeds] slot %d: %s\n", spec.slot, error.c_str());
       return;
     }
+    if (!running.load()) return;
     sink->setGuest(spec.guestName, spec.participantId);
     setState("waiting");
     ShmRegion video{}, audio{};
@@ -189,7 +204,7 @@ struct FeedSender::Worker {
           frame.resize(static_cast<size_t>(yLen * 3 / 2));
           std::memcpy(frame.data(), static_cast<const std::uint8_t*>(video.ptr) + sizeof(ShmFrameHeader), frame.size());
           std::atomic_thread_fence(std::memory_order_acquire);
-          if (h->sequence == before) {
+          if (h->sequence == before && running.load()) {
             if (lastSeq) skipped += (before - lastSeq) / 2 - 1;  // frames Zoom delivered that we never saw
             lastSeq = before;
             sink->video(frame.data(), static_cast<int>(w), static_cast<int>(ht));
@@ -198,6 +213,7 @@ struct FeedSender::Worker {
           }
         }
       }
+      if (!running.load()) break;
       if (audio.ptr) {
         chunks.clear();
         (void)modules::readZoomEnginePcmAudioRing(audio.ptr, audio.size, audioNext, chunks);
@@ -217,6 +233,7 @@ struct FeedSender::Worker {
         if (frames > 0) {
           const auto placement = timeline.place(now, frames);
           sendSilence(placement.silenceFrames);
+          if (!running.load()) break;
           sink->audio(stereo.data(), static_cast<int>(frames));
           audioFrames += placement.silenceFrames + frames;
           did = true;
@@ -230,16 +247,20 @@ struct FeedSender::Worker {
         const auto fill = timeline.catchUp(steady100ns() - start);
         if (fill > 0) { sendSilence(fill); audioFrames += fill; }
       }
+      // Receiver queries can enter a vendor runtime. Keep them outside
+      // the control thread's snapshot lock.
+      const auto receivers = sink->receivers();
+      const auto problem = sink->problem();
+      const bool connected = sink->connected();
       {
         std::lock_guard<std::mutex> lock(healthMutex);
         health.framesSent = sent;
         health.framesSkipped = skipped;
         health.audioSeconds = static_cast<std::uint64_t>(audioFrames / 48000);
-        health.receivers = sink->receivers();
-        const auto problem = sink->problem();
+        health.receivers = receivers;
         if (!problem.empty()) { health.state = "failed"; health.error = problem; }
         else if (sent > 0) { health.state = "sending"; health.error.clear(); }
-        health.connected = sink->connected();
+        health.connected = connected;
       }
       if (!did) std::this_thread::sleep_for(std::chrono::milliseconds(2));
     }
@@ -249,7 +270,7 @@ struct FeedSender::Worker {
 
   void sendSilence(std::int64_t frames) {
     static const std::vector<float> zeros(4800 * 2, 0.0f);
-    while (frames > 0) {
+    while (frames > 0 && running.load()) {
       const auto n = static_cast<int>(std::min<std::int64_t>(frames, 4800));
       sink->audio(zeros.data(), n);
       frames -= n;
@@ -278,7 +299,7 @@ std::string FeedSender::configure(FeedMode mode, const SrtSettings& srt, const s
     srt_ = srt;
     nodeName_ = nodeName;
     modeError_.clear();
-    if (changed) workers_.clear();  // ~Worker joins: every feed restarts with the new target
+    if (changed) for (auto& [slot, worker] : workers_) worker->running = false;
   }
   reconcile();
   return {};
@@ -295,6 +316,7 @@ void FeedSender::setSlots(const std::string& shmPrefix, std::vector<FeedSlotSpec
 
 void FeedSender::stopAll() {
   std::lock_guard<std::mutex> lock(mutex_);
+  for (auto& [slot, worker] : workers_) worker->running = false;
   workers_.clear();
 }
 
@@ -305,7 +327,12 @@ void FeedSender::reconcile() {
       return w.slot == it->first && w.sourceUuid == it->second->spec.sourceUuid &&
              w.participantId == it->second->spec.participantId && w.fps == it->second->spec.fps;
     });
-    if (mode_ == FeedMode::Off || match == wanted_.end() || shmPrefix_ != it->second->prefix) it = workers_.erase(it);
+    // Retire off the controller thread. Never start a replacement for
+    // a slot until the previous sender and its network sink have exited.
+    auto& worker = *it->second;
+    if (mode_ == FeedMode::Off || match == wanted_.end() || shmPrefix_ != worker.prefix)
+      worker.running = false;
+    if (!worker.running && worker.finished) it = workers_.erase(it);
     else ++it;
   }
   if (mode_ == FeedMode::Off || shmPrefix_.empty()) return;
@@ -324,7 +351,11 @@ void FeedSender::reconcile() {
     }
     worker->health.state = "starting";
     auto* raw = worker.get();
-    worker->thread = std::thread([raw] { raw->run(); });
+    worker->thread = std::thread([raw] {
+      raw->run();
+      raw->sink.reset();
+      raw->finished = true;
+    });
     workers_[w.slot] = std::move(worker);
   }
 }
@@ -348,6 +379,13 @@ std::vector<FeedHealth> FeedSender::health() const {
   for (const auto& [slot, w] : workers_) {
     std::lock_guard<std::mutex> h(w->healthMutex);
     out.push_back(w->health);
+    if (!w->running) {
+      auto& item = out.back();
+      item.state = "stopping";
+      item.receivers = -1;
+      item.connected = false;
+      item.error.clear();
+    }
   }
   return out;
 }

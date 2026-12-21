@@ -151,6 +151,14 @@ The 30-cycle extension also failed, from 3,649,536 to 4,149,248 private bytes (+
 
 Hosted Windows and CodeQL passed at d6435de. These results do not qualify a live show or establish a cause for storage or relay stalls.
 
+### Retests after 990afa1
+
+[Windows](https://github.com/iamfatness/CoreVideoEdge/actions/runs/50863129843) passed including the hosted installer fixture. [CodeQL](https://github.com/iamfatness/CoreVideoEdge/actions/runs/50863116997) reported zero results in all three analyses for the PR head. The 29 alerts remained open on main. The Dependabot, secret scanning and security advisory queries returned zero.
+
+The separate 30-cycle run with two planned 1080p30 sources decoded both tracks after every take, released all helpers and returned 130 node handles every time. Private bytes rose from 3,596,288 to 4,517,888 (+25.6 percent), remaining at that last value for cycles 23–30. **Failed** the 10 percent comparison. The first take lasts ten seconds and subsequent takes last about five seconds. The plateau alone cannot establish resource stability.
+
+The revised relay build passed 148 native and 207 managed tests. Two sources over encrypted loopback SRT ran for 30 seconds with receiver loss and return. All 15 slates passed, worst skew 28.0 ms and spread 0.5 ms. The NDI sink now retains at most two 1920×1088 I420 pictures per sender for the asynchronous SDK call. On a 60-second run with eight 1080p30 hardware ISOs, three silent and eight local NDI receivers, all senders reported zero skips during capture. All 30 slates passed, worst skew 30.2 ms, spread 5.6 ms and file-end spread 21 ms. Storage missed zero deadlines. Twelve resource samples reported peak process private bytes of 313,802,752. This short synthetic pass needs a repeat with receiver faults, prolonged network failure and actual Pro receivers. Node destruction still waits for any outstanding vendor teardown.
+
 ## 10 · Handoff
 
 - Hosted Windows and CodeQL passed at f18c086. A local SDK build passed 147 native and 206 managed tests. Copy fixtures verify a known SHA-256 value, an identical existing file, corrupt data, a hard link, cancellation and a different existing report.
