@@ -1,3 +1,4 @@
+import { compareSlates } from '../lib/slate-analysis.mjs';
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { spawn } from 'node:child_process';
@@ -58,4 +59,19 @@ test('split secrets are detected even when log history rotates', () => {
   tail.append('x'.repeat(200));
   assert.equal(tail.text.length, 80);
   assert.equal(tail.leaked, true);
+});
+
+test('slate comparison counts missing, extra and late events throughout the take', () => {
+  const base = {video: [1,3,5,7,9], audio: [1,3,5,7,9]};
+  const late = {...base, video: [1,3,5.1,7,9]};
+  const result = compareSlates([base, late], 10);
+  assert.equal(result.count, 5);
+  assert.ok(result.maxSpread > 99);
+  assert.ok(late.skews[2] < -99);
+  assert.equal(compareSlates([{...base, audio: [1,3,7,9]}], 10).missing, 1);
+  assert.equal(compareSlates([{...base, audio: [1,3,5,5.1,7,9]}], 10).extra, 1);
+  const cut = {video: [1,3,9], audio: [1,3,9]};
+  assert.equal(compareSlates([cut], 10).missing, 2);
+  assert.equal(compareSlates([cut], 10, [[4,8]]).missing, 0);
+  assert.equal(compareSlates([base, {...cut, silent: true, audio: []}], 10).missing, 2);
 });

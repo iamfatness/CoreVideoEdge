@@ -19,11 +19,20 @@
 
 namespace corevideo::edge {
 
+inline std::uint64_t bindingKey(std::uint32_t participant, std::uint32_t generation) {
+  return (std::uint64_t{generation} << 32) | participant;
+}
+inline std::string mediaUuid(const std::string& slot, std::uint32_t generation) {
+  return generation ? slot + "-g" + std::to_string(generation) : slot;
+}
+
 struct IsoSourceConfig {
   int index = 0;                 // NN in ISO-NN-<name>.mp4
   int slot = 0;
   std::string slotUuid;          // engine source_uuid ("edge-s1")
   std::uint32_t participantId = 0;
+  std::uint32_t generation = 0;
+  const std::atomic<std::uint64_t>* sharedBinding = nullptr;
   std::string displayName;
   std::filesystem::path path;
   std::string shmPrefix;         // ipc_shm_prefix(engine instance token)
@@ -81,7 +90,7 @@ class IsoSourceRecorder {
   void begin(std::int64_t epoch100ns);
   // Bring the files to `stop100ns` (steady clock), finalize, and join.
   void stop(std::int64_t stop100ns);
-  void setParticipant(std::uint32_t participantId);
+  void setParticipant(std::uint32_t participantId, std::uint32_t generation);
   [[nodiscard]] IsoSourceHealth health() const;
 
  private:
@@ -103,7 +112,7 @@ class IsoSourceRecorder {
 
   mutable std::mutex healthMutex_;
   IsoSourceHealth health_;
-  std::atomic<std::uint32_t> participantId_{0};
+  std::atomic<std::uint64_t> binding_{0};
 };
 
 }  // namespace corevideo::edge

@@ -17,6 +17,7 @@
 //   6. no ISO arrival was lost; frame count matches the source rate
 //   7. (fake) the synthetic clap lines up: A/V inside each ISO, and across ISOs
 
+import { audioSlates, videoSlates, compareSlates } from './lib/slate-analysis.mjs';
 import { checkRecovery } from './lib/check-recovery.mjs';
 import { spawn } from 'node:child_process';
 import { setTimeout as delay } from 'node:timers/promises';
@@ -151,6 +152,17 @@ function checkJournal(dir, manifest, expected) {
   const rows = body.trimEnd().split('\n').map(line => JSON.parse(line));
   check(rows.every((e, i) => e.takeId === id && e.seq === i + 1 && e.schemaVersion === 1 &&
     e.elapsedMs >= (rows[i - 1]?.elapsedMs ?? 0)), 'journal sequence, version and elapsed times');
+  if (roomMove && expected === 'closed') {
+    for (const initial of rows[0].payload.slots) {
+      const events = rows.filter(e => e.slot === initial.slot);
+      const opened = events.find(e => e.type === 'gap-start' && e.payload.reason === 'room-change');
+      const closed = events.find(e => e.type === 'gap-end' && e.payload.reason === 'room-change');
+      const bindings = events.filter(e => e.type === 'binding');
+      check(closed?.elapsedMs - opened?.elapsedMs >= roomStayMs && bindings.length === 1 &&
+        bindings[0].seq > closed.seq && bindings[0].payload.bindingGeneration > initial.bindingGeneration,
+        'S' + initial.slot + ' journal preserves the full gap and one confirmed generation');
+    }
+  }
   check(rows[0].type === 'registered' && rows[1].type === 'started' &&
     rows[0].payload.slots.every((s, i) => s.file === manifest.isos[i].file && !/[\\/:]/.test(s.file)),
     'slot inventory precedes start and contains relative names');
@@ -211,46 +223,6 @@ function ffprobe(file) {
   const r = runTool('ffprobe', ['-v', 'error', '-show_streams', '-show_format', '-of', 'json', file], { encoding: 'utf8' });
 
   return JSON.parse(r.stdout);
-}
-
-// Times (s) of the fake's full-scale audio bursts in an ISO.
-function audioClaps(file) {
-  const r = runTool('ffmpeg', ['-v', 'error', '-i', file, '-map', '0:a:0', '-ac', '1', '-ar', '48000', '-f', 's16le', '-'], {
-    maxBuffer: 1 << 30, timeout: mediaTimeout,
-  });
-
-  const samples = new Int16Array(r.stdout.buffer, r.stdout.byteOffset, Math.floor(r.stdout.length / 2));
-  const times = [];
-  let last = -1e9;
-  for (let i = 0; i < samples.length; i++) {
-    if (Math.abs(samples[i]) > 24000 && i - last > 4800) {
-      times.push(i / 48000);
-      last = i;
-    }
-  }
-  return times;
-}
-
-// Times (s) of the fake's full-white video frames in an ISO.
-function videoClaps(file) {
-  const r = runTool('ffmpeg', ['-v', 'error', '-i', file, '-an', '-vf',
-    'scale=192:108,signalstats,metadata=print:key=lavfi.signalstats.YLOW:file=-', '-f', 'null', '-'], {
-    encoding: 'utf8', maxBuffer: 1 << 28, timeout: mediaTimeout,
-  });
-
-  const times = [];
-  let pts = null;
-  for (const line of (r.stdout ?? '').split(/\r?\n/)) {
-    const p = line.match(/pts_time:([0-9.]+)/);
-    if (p) pts = Number(p[1]);
-    // The eighth guest's bright gradient can average above 235. A flash
-    // raises even the dark tenth of the image to white (235 or 255).
-    const y = line.match(/YLOW=([0-9.]+)/);
-    if (y && pts !== null && Number(y[1]) >= 230) {
-      if (!times.length || pts - times[times.length - 1] > 0.5) times.push(pts);
-    }
-  }
-  return times;
 }
 
 async function main() {
@@ -386,13 +358,44 @@ async function main() {
   const start = await send('record-start', plan);
   if (!check(start.ok, `record-start${start.ok ? '' : ': ' + start.error}`)) return;
   const takeStarted = Date.now();
+  const original = state.subscriptions;
+  const rosterSize = state.participants.length;
+  let confirmed = false;
+  async function confirmFixture() {
+    if (!roomMove || confirmed || !sawMovingRooms || state.movingRooms || !state.rawMedia?.active ||
+        state.participants?.length !== rosterSize || !state.recording?.active) return;
+    confirmed = true;
+    check(state.subscriptions.every(s => !s.present && s.confirmationRequired && s.gapMs >= roomStayMs),
+      'no automatic reassignment, even with matching guest IDs and names');
+    check(!(await send('comms-key', {slot: 1, on: true, leaseMs: 1000})).ok, 'talkback blocked while uncertain');
+    for (const [i, old] of original.entries()) {
+      const fields = {takeId: state.recording.takeId, rosterRevision: state.rosterRevision,
+        slot: old.slot, candidateId: old.participantId};
+      if (!i) {
+        for (const invalid of [{takeId: ''}, {rosterRevision: 'old'}, {candidateId: 0}])
+          check(!(await send('confirm-rebind', {...fields, ...invalid})).ok, 'invalid confirmation refused');
+      } else check(!(await send('confirm-rebind', {...fields, candidateId: original[0].participantId})).ok,
+        'already routed guest refused');
+      const reply = await send('confirm-rebind', fields);
+      if (!check(reply.ok && reply.bindingGeneration > old.bindingGeneration,
+          'S' + old.slot + ' received fresh engine confirmation ' + (reply.error ?? ''))) return;
+      if (!await waitFor(s => s.rosterRevision !== fields.rosterRevision &&
+          s.subscriptions.some(x => x.slot === old.slot && x.present && x.bindingGeneration === reply.bindingGeneration),
+          2000, 'new mapping visible')) return;
+    }
+  }
   for (let t = 0; t < seconds; t += 5) {
-    await sleep(Math.min(5, seconds - t) * 1000);
+    const deadline = takeStarted + Math.min(t + 5, seconds) * 1000;
+    while (Date.now() < deadline) {
+      await sleep(Math.min(roomMove ? 100 : 5000, deadline - Date.now()));
+      await confirmFixture();
+    }
     const line = (state.recording?.streams ?? []).map((s) =>
       `${s.name}: ${s.videoFrames}f ${(s.audioSamples / 48000).toFixed(1)}s-audio lost=${s.videoLost} backlog<=${s.encoderBacklogPeak}${s.warning ? ' WARN ' + s.warning : ''}`).join(' | ');
     console.log(`      t=${Math.min(seconds, t + 5)}s  ${line}`);
   }
   if (roomMove) {
+    check(confirmed, 'the fake operator reviewed the full returning roster');
     check(sawMovingRooms, 'the node reported a room move and stayed in the meeting (no take stop)');
     check(state.phase === 'in-meeting' && state.recording?.active, 'after the move: still in the meeting, still recording');
     check(state.participants?.filter((p) => pickIds.has(p.id)).every((p) => p.slot && p.received?.receiving),
@@ -520,35 +523,44 @@ async function main() {
   }
 
   if (fake) {
-    // Same clap instant in every ISO (shared epoch), and A/V inside each.
-    const firstVideoClap = [];
+    const tracks = [];
     for (const f of isoFiles) {
       const path = join(dir, f);
-      const v = videoClaps(path);
-      const a = audioClaps(path);
       const iso = health.find((s) => s.path && s.path.endsWith(f));
-      if (iso && silentIds.has(iso.participantId)) {
-        check(v.length >= 2 && a.length === 0, `${f}: silent guest: ${v.length} video claps, no audio claps`);
-        firstVideoClap.push(v[0]);
+      const id = original.find(x => x.slot === iso?.slot)?.participantId;
+      if (!check(id && id === iso.participantId, f + ': guest matches the initial assignment')) continue;
+      const video = await videoSlates(path, id, mediaTimeout);
+      const audio = await audioSlates(path, id, mediaTimeout);
+      const silent = silentIds.has(id);
+      check(video.matched > 0 && !video.wrong, f + ': ' + video.matched + ' color matches, ' + video.wrong +
+        ' foreign frames' + (video.wrong ? ' from ' + video.firstWrong + 's' : ''));
+      check(!audio.wrong && (silent ? audio.matched === 0 : audio.matched > 0),
+        f + ': ' + audio.matched + ' packets at ' + audio.frequency + ' Hz, ' + audio.wrong +
+        ' foreign tones' + (audio.wrong ? ' from ' + audio.firstWrong + 's' : ''));
+      tracks.push({f, silent, video: video.times, audio: audio.times});
+    }
+    const gaps = [];
+    if (roomMove) {
+      const events = readFileSync(join(dir, 'take.events.jsonl'), 'utf8').trim().split('\n').map(line => JSON.parse(line));
+      for (const e of events.filter(e => e.type === 'gap-start' && e.payload.reason === 'room-change')) {
+        const end = events.find(x => x.slot === e.slot && x.seq > e.seq && x.type === 'gap-end');
+        if (end) gaps.push([e.elapsedMs / 1000, end.elapsedMs / 1000]);
+      }
+    }
+    const metrics = compareSlates(tracks, takeSeconds, gaps);
+    for (const {f, silent, video, audio, skews} of tracks) {
+      if (silent) {
+        check(video.length >= 2 && audio.length === 0, f + ': silent guest, no audio claps');
         continue;
       }
-      if (!check(v.length >= 2 && a.length >= 2, `${f}: found ${v.length} video and ${a.length} audio claps`)) continue;
-      // Pair each video clap with an audio clap within 0.5 s (claps are 2 s
-      // apart). A clap cut by the take's start or stop has no partner.
-      const skews = [];
-      for (const t of v) {
-        const nearest = a.reduce((best, x) => (Math.abs(x - t) < Math.abs(best - t) ? x : best), a[0]);
-        if (Math.abs(nearest - t) < 0.5) skews.push((nearest - t) * 1000);
-      }
-      const worst = skews.reduce((m, x) => (Math.abs(x) > Math.abs(m) ? x : m), 0);
-      check(skews.length >= Math.min(v.length, a.length) - 1 && Math.abs(worst) <= 45,
-        `${f}: audio vs video clap skew worst ${worst.toFixed(1)} ms over ${skews.length} paired claps (${v.length} video, ${a.length} audio)`);
-      firstVideoClap.push(v[0]);
+      const worst = skews.reduce((m,x) => Math.abs(x) > Math.abs(m) ? x : m, 0);
+      const drift = skews.at(-1) - skews[0];
+      check(skews.length >= 2 && Math.abs(worst) <= 45, f + ': worst skew ' + worst.toFixed(1) +
+        ' ms across ' + skews.length + ' pairs, first-to-last change ' + drift.toFixed(1) + ' ms');
     }
-    if (firstVideoClap.length > 1) {
-      const spread = (Math.max(...firstVideoClap) - Math.min(...firstVideoClap)) * 1000;
-      check(spread <= 40, `the same clap lands at the same time in every ISO (spread ${spread.toFixed(1)} ms)`);
-    }
+    check(metrics.count >= 2 && !metrics.missing && !metrics.extra && metrics.maxSpread <= 40,
+      metrics.count + ' slates, ' + metrics.missing + ' missing, ' + metrics.extra + ' extra, worst camera spread ' +
+      metrics.maxSpread.toFixed(1) + ' ms');
   }
 }
 

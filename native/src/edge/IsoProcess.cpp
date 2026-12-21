@@ -15,7 +15,7 @@
 namespace corevideo::edge {
 namespace {
 
-constexpr uint32_t kVersion = 2;
+constexpr uint32_t kVersion = 3;
 constexpr auto kLimit = 300'000'000LL;  // 30 seconds in 100 ns ticks
 
 // Fixed-width protocol between binaries in the same x64 build. No pointers,
@@ -39,7 +39,7 @@ struct Channel {
   wchar_t path[32768]{};
   IsoWriterSettings writer{};
   uint32_t ringEpoch{};
-  std::atomic<uint32_t> participant{};
+  std::atomic<uint64_t> binding{};
   std::atomic<int64_t> epoch{}, stop{}, progress{};
   std::atomic<int> opened{};
 #ifdef EDGE_STALL_LAB
@@ -167,7 +167,10 @@ int runIsoProcess(HANDLE page) {
   config.path = c.path;
   config.writer = c.writer;
   config.slotUuid = readText(c.uuid);
-  config.participantId = c.participant.load();
+  const auto initialBinding = c.binding.load();
+  config.participantId = static_cast<uint32_t>(initialBinding);
+  config.generation = static_cast<uint32_t>(initialBinding >> 32);
+  config.sharedBinding = &c.binding;
   config.isoRingEpoch = c.ringEpoch;
   config.shmPrefix = readText(c.prefix);
   config.progress = &c.progress;
@@ -182,10 +185,7 @@ int runIsoProcess(HANDLE page) {
   c.opened = 1;
   while (!c.epoch.load() && !c.stop.load()) Sleep(1);
   if (const auto epoch = c.epoch.load()) writer.begin(epoch);
-  auto id = config.participantId;
   while (!c.stop.load()) {
-    const auto next = c.participant.load();
-    if (next != id) writer.setParticipant(id = next);
     publish(c, writer.health());
     Sleep(5);
   }
@@ -249,7 +249,8 @@ bool IsoProcess::start(const IsoSourceConfig& config, std::string& error, const 
   auto& c = *h.channel;
   c.index = h.cached.index = config.index;
   c.slot = h.cached.slot = config.slot;
-  c.participant = h.cached.participantId = config.participantId;
+  h.cached.participantId = config.participantId;
+  c.binding = bindingKey(config.participantId, config.generation);
   h.cached.displayName = config.displayName;
   h.cached.path = utf8Path(config.path);
   h.cached.state = "opening";
@@ -292,8 +293,9 @@ void IsoProcess::begin(int64_t epoch) {
   impl_->channel->epoch = epoch;
 }
 
-void IsoProcess::setParticipant(uint32_t id) {
-  impl_->channel->participant = impl_->cached.participantId = id;
+void IsoProcess::setParticipant(uint32_t id, uint32_t generation) {
+  impl_->cached.participantId = id;
+  if (impl_->channel) impl_->channel->binding = bindingKey(id, generation);
 }
 
 IsoSourceHealth IsoProcess::health() {

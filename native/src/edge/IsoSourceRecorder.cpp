@@ -51,7 +51,7 @@ IsoSourceRecorder::~IsoSourceRecorder() {
 
 bool IsoSourceRecorder::start(const IsoSourceConfig& config, std::string& error) {
   config_ = config;
-  participantId_.store(config.participantId);
+  binding_.store(bindingKey(config.participantId, config.generation));
   {
     std::lock_guard<std::mutex> lock(healthMutex_);
     health_ = {};
@@ -87,8 +87,8 @@ void IsoSourceRecorder::stop(std::int64_t stop100ns) {
   if (thread_.joinable()) thread_.join();
 }
 
-void IsoSourceRecorder::setParticipant(std::uint32_t participantId) {
-  participantId_.store(participantId);
+void IsoSourceRecorder::setParticipant(std::uint32_t participantId, std::uint32_t generation) {
+  binding_.store(bindingKey(participantId, generation));
   std::lock_guard<std::mutex> lock(healthMutex_);
   health_.participantId = participantId;
 }
@@ -155,8 +155,11 @@ void IsoSourceRecorder::run() {
   while (!begun_.load() && !stopRequested_.load()) std::this_thread::sleep_for(std::chrono::milliseconds(1));
   const std::int64_t epoch = begun_.load() ? epoch100ns_.load() : steadyNow100ns();
 
-  const auto videoName = config_.shmPrefix + config_.slotUuid + "-iso";
-  const auto audioName = config_.shmPrefix + config_.slotUuid + "_audio";
+  const auto currentBinding = [&] {
+    return config_.sharedBinding ? config_.sharedBinding->load() : binding_.load();
+  };
+  std::uint64_t bound = 0;
+  std::string videoName, audioName, uuid;
   ShmRegion videoRing, audioRing;
   std::uint32_t videoNext = 0;
   std::uint64_t audioNext = 0;
@@ -188,7 +191,7 @@ void IsoSourceRecorder::run() {
     const auto now = steadyNow100ns();
     if (lastDrainEnd) stats.worstGap100ns = std::max(stats.worstGap100ns, now - lastDrainEnd);
     // ---- video: every arrival since the last poll -------------------------
-    if (videoRing.ptr) {
+    if (videoRing.ptr && bound == currentBinding()) {
       const auto& header = *static_cast<const zoom_iso::Header*>(videoRing.ptr);
       // The engine re-creates a target's ring when a slot is re-bound to a
       // rejoined guest (same name, same section, counter back to zero).
@@ -198,14 +201,15 @@ void IsoSourceRecorder::run() {
       modules::ZoomIsoRingReadEvidence evidence;
       const auto readStart = steadyNow100ns();
       lostVideo += static_cast<std::int64_t>(modules::readZoomEngineIsoVideoRing(
-          videoRing.ptr, videoRing.size, config_.isoRingEpoch, videoNext, config_.slotUuid,
-          participantId_.load(), false, arrivals, &evidence));
+          videoRing.ptr, videoRing.size, config_.isoRingEpoch, videoNext, uuid,
+          static_cast<std::uint32_t>(bound), false, arrivals, &evidence));
       const auto readTime = steadyNow100ns() - readStart;
       stats.read100ns += readTime;
       maxRead = std::max(maxRead, readTime);
       stats.overwritten += static_cast<std::int64_t>(evidence.overwritten);
       stats.arrivals += static_cast<std::int64_t>(arrivals.size());
       for (auto& arrival : arrivals) {
+        if (bound != currentBinding()) break;
         const auto pts = arrival.captured100ns - epoch;
         if (pts < 0) continue;  // captured before the take started
         const auto& frame = arrival.frame;
@@ -224,6 +228,7 @@ void IsoSourceRecorder::run() {
 #ifdef EDGE_STALL_LAB
         if (pts >= 20'000'000) lab::block("video", config_.slot);
 #endif
+        if (bound != currentBinding()) break;
         const bool wrote = writer.writeVideo(nv12.data(), pts, error);
         const auto writeTime = steadyNow100ns() - writeStart;
         stats.write100ns += writeTime;
@@ -235,7 +240,7 @@ void IsoSourceRecorder::run() {
       }
     }
     // ---- audio: isolated stem, placed on the shared epoch -----------------
-    if (audioRing.ptr) {
+    if (audioRing.ptr && bound == currentBinding()) {
       chunks.clear();
       lostAudio += static_cast<std::int64_t>(
           modules::readZoomEnginePcmAudioRing(audioRing.ptr, audioRing.size, audioNext, chunks));
@@ -259,7 +264,7 @@ void IsoSourceRecorder::run() {
         }
         frames += n;
       }
-      if (frames > 0) {
+      if (frames > 0 && bound == currentBinding()) {
         lastAudio100ns = now;
         const auto placement = timeline.place(now - epoch, frames);
         const auto audioStart = steadyNow100ns();
@@ -347,7 +352,21 @@ void IsoSourceRecorder::run() {
     // The engine creates a ring on the first frame/packet after it is armed.
     // The video ring holds only 4 frames, so look for it on every poll until
     // it exists (OpenFileMapping on a missing name is a cheap kernel miss).
-    if (!videoRing.ptr || !audioRing.ptr) {
+    const auto next = currentBinding();
+    if (next != bound) {
+      shm_region_destroy(videoRing);
+      shm_region_destroy(audioRing);
+      videoNext = 0;
+      audioNext = 0;
+      audioSkipBacklog = true;
+      arrivals.clear();
+      chunks.clear();
+      bound = next;
+      uuid = mediaUuid(config_.slotUuid, static_cast<std::uint32_t>(bound >> 32));
+      videoName = config_.shmPrefix + uuid + "-iso";
+      audioName = config_.shmPrefix + uuid + "_audio";
+    }
+    if (static_cast<std::uint32_t>(bound) && (!videoRing.ptr || !audioRing.ptr)) {
       if (!videoRing.ptr) shm_region_open_read(videoRing, videoName, zoom_iso::bytes);
       if (!audioRing.ptr && shm_region_open_read(audioRing, audioName, audio_ring_region_size())) {
         if (audioSkipBacklog) {

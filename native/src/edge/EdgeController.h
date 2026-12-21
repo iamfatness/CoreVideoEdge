@@ -101,6 +101,22 @@ class EdgeController {
   std::chrono::steady_clock::time_point scanSince_{};
   bool scanAnswered_ = false;
   bool routesStillReady() const;
+  std::string sourceKey(int slot) const;
+  void interruptRoutes();
+  std::string cmdConfirm(const rpc::Json& command);
+  void pollConfirmation(const modules::ZoomEngineEvent* ack = nullptr);
+  struct Confirmation {
+    std::string commandId, takeId, uuid;
+    int slot;
+    std::uint32_t candidate;
+    std::uint64_t revision;
+    std::chrono::steady_clock::time_point at;
+  };
+  std::optional<Confirmation> confirm_;
+  std::uint32_t generation_ = 0;
+  std::uint64_t rosterRevision_ = 0;
+  std::map<int, std::uint32_t> generations_;
+  std::map<int, std::chrono::steady_clock::time_point> holdStart_;
   std::string cmdEngine(const rpc::Json& c);
   std::string cmdRecordFormat(const rpc::Json& c);
   std::string cmdSetFeeds(const rpc::Json& c);

@@ -37,6 +37,7 @@ struct IsoSourceRequest {
   std::string slotUuid;
   std::uint32_t participantId = 0;
   std::string displayName;
+  std::uint32_t generation = 0;
   int constantFps = 0;  // this slot's rate (Routing): 0 = as Zoom sends, 30 | 60
 };
 
@@ -91,7 +92,8 @@ class IsoSession {
     if (journal_.delayed()) return "Recovery journal delayed. Check the recording drive.";
     return volumeWarning_;
   }
-  void rebind(int slot, std::uint32_t participantId);
+  void hold(int slot, const std::string& reason);
+  void rebind(int slot, std::uint32_t participantId, std::uint32_t generation);
 
  private:
   void writeManifest(bool final);
@@ -103,7 +105,7 @@ class IsoSession {
   std::int64_t checkpointAt_ = 0;
   std::int64_t elapsedAtStop_ = 0;
   std::string stopReason_;
-  std::vector<std::string> gaps_;
+  std::vector<std::string> gaps_, held_;
   void checkpoint(std::int64_t now);
   IsoSessionRequest request_;
   std::filesystem::path sessionDir_;

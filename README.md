@@ -166,7 +166,7 @@ Results on the dev box (2026-11-08, NVIDIA hardware H.264, fake engine):
 | 6 ISOs, 30 s, 60 fps | 1800 frames each, 0 lost, clap A/V skew 16-18 ms, spread 2.8 ms |
 | 6 ISOs, 50 s, 3 silent guests | node memory flat at ~530 MB, encoder backlog 0, silent ISOs carry a full-length silent track, clap spread 2.4 ms |
 | **Live Zoom** (2026-11-09), 6 guests, 60 s | 0 lost, 0 dropped, encoder backlog 0, all ISOs end within 43 ms; node peak ~620 MB. Zoom delivered these guests at 1280x720 (upscaled into the 1080p files) |
-| Breakout move mid-take (fake, `--room-move`) | node stays in the meeting, take keeps running, every routed guest back in their slot and received; guests absent from the room hold their frame and record silence |
+| Breakout move mid-take (fake, `--room-move`) | node stays in the meeting, take keeps running, synthetic operator confirms each returning guest before reception resumes, guests absent from the room hold their frame and record silence |
 | 720p / 30 fps constant from a 60 fps source | 1280x720, `avg_frame_rate=30/1`, clap alignment intact; 1080p/60 also passes |
 | NDI feeds (fake) | probe receives `CoreVideo Edge <node> S<n>` at 1920x1080 ~30 fps, 48 kHz stereo, guest metadata |
 | SRT feeds (fake, encrypted) | FFmpeg listener records h264 1920x1080 + aac 48 kHz; an unlistened slot says "Pro is not listening at host:port"; passphrase never in state or log |
@@ -245,6 +245,10 @@ free and the REC tally; failures sit in a banner under it until they clear.
    plain note on the row when the SDK refused a tier). Cells stay pending until the node
    confirms; refusals appear on the row. **Send to Pro** sends every routed slot to CoreVideo Pro over NDI or
    SRT (see `docs/PROTOCOL.md` `set-feeds`).
+   After a disconnect, reconnect or room change, verify the person independently.
+   Choose their current entry on **Routing** and select **Confirm returning guest**.
+   Cancel keeps the last approved picture and silence. Talkback stays off until
+   every uncertain slot is confirmed or cleared. Start a new take for a replacement.
 5. **Monitor.** Tiles scale with the window (every routed guest on screen,
    as large as the window allows). One tile per routed slot from the node's preview files
    (`docs/PROTOCOL.md` "Preview frames"): picture, measured fps and size,

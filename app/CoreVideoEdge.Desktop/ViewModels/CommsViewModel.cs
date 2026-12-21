@@ -121,9 +121,10 @@ public sealed class CommsViewModel : ObservableObject
     public bool InMeeting => _state?.InMeeting == true;
     public bool NotInMeeting => !InMeeting;
     public bool Waiting => InMeeting && Comms is null;
-    public bool Unavailable => InMeeting && Comms is { Available: false };
-    public bool DeskVisible => InMeeting && Comms is { Available: true };
-    public string UnavailableText => Comms?.Reason ?? "Talkback is not available.";
+    private bool Uncertain => _state?.MovingRooms == true || _state?.Subscriptions.Any(s => s.ConfirmationRequired) == true;
+    public bool Unavailable => InMeeting && (Uncertain || Comms is { Available: false });
+    public bool DeskVisible => InMeeting && !Uncertain && Comms is { Available: true };
+    public string UnavailableText => Uncertain ? "Confirm or clear held slots on Routing before using talkback." : Comms?.Reason ?? "Talkback is not available.";
     public bool HostHintVisible => Unavailable && (Comms?.Reason ?? "").Contains("host", StringComparison.OrdinalIgnoreCase);
 
     public bool GridVisible => DeskVisible && !_editMode && Cells.Count > 0;
@@ -207,7 +208,7 @@ public sealed class CommsViewModel : ObservableObject
     {
         var wasIn = _state?.InMeeting == true;
         _state = state;
-        if (wasIn && !state.InMeeting) ReleaseAllLocal();
+        if (wasIn && !DeskVisible) ReleaseAllLocal();
         ApplyCells();
         ApplyPeople();
         ApplyMeter();

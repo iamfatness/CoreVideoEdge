@@ -198,6 +198,22 @@ public sealed class CommsViewModelTests
     }
 
     [Fact]
+    public async Task RoomChangeDropsAllLocalLeasesAndRequiresANewPress()
+    {
+        var (vm, main, node) = Make(State(Two, People));
+        await vm.PressAsync(vm.Cells[0]);
+        await vm.AllPressAsync();
+        main.Apply(EdgeState.Parse(State(Two, People)) with { MovingRooms = true });
+        Assert.False(vm.DeskVisible);
+        await vm.AllPressAsync();
+        main.Apply(EdgeState.Parse(State(Two, People)));
+        ((FixedClock)main.Clock).Now += TimeSpan.FromSeconds(1);
+        main.Tick();
+        Assert.Equal(2, node.Sent.Count);
+        Assert.False(vm.Cells[0].Held);
+    }
+
+    [Fact]
     public async Task AHeldKeyRenewsItsLeaseAndAReleasedOneDoesNot()
     {
         var (vm, main, node) = Make(State(Two, People));

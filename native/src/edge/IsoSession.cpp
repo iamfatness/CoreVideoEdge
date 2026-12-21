@@ -130,12 +130,13 @@ std::string IsoSession::prepare(const IsoSessionRequest& request, const std::ato
   for (const auto& source : request.sources) {
     const auto file = isoFileName(++number, source.displayName, "slot" + std::to_string(source.slot));
     files_.push_back(dir / pathFromUtf8(file));
-    intended.emplace_back(Json::Object{{"slot", source.slot}, {"bindingGeneration", 1}, {"file", file}});
+    intended.emplace_back(Json::Object{{"slot", source.slot}, {"bindingGeneration", static_cast<double>(source.generation)}, {"file", file}});
   }
   if (!journal_.open(TakeJournal::defaultIndex(), dir, request.takeId,
                      {{"slots", Json(std::move(intended))}, {"utc", utcNowIso8601()}}))
     return "Could not register recovery metadata. Check local app data and the recording drive.";
   gaps_.assign(request.sources.size(), {});
+  held_.assign(request.sources.size(), {});
   stopReason_.clear();
   elapsedAtStop_ = 0;
   std::string failure;
@@ -152,6 +153,7 @@ std::string IsoSession::prepare(const IsoSessionRequest& request, const std::ato
     config.slot = source.slot;
     config.slotUuid = source.slotUuid;
     config.participantId = source.participantId;
+    config.generation = source.generation;
     config.displayName = source.displayName;
     config.path = files_[index - 1];
     growth_.emplace_back();
@@ -295,14 +297,14 @@ void IsoSession::checkpoint(std::int64_t now) {
   const auto current = health();
   for (size_t i = 0; i < current.size(); ++i) {
     const auto& h = current[i];
-    const std::string gap = h.state == "failed" ? "writer-failed" : h.heartbeatAgeMs >= 5000 ? "writer-stalled"
+    const std::string gap = !held_[i].empty() ? held_[i] : h.state == "failed" ? "writer-failed" : h.heartbeatAgeMs >= 5000 ? "writer-stalled"
         : h.msSinceVideo > 3000 || (h.msSinceVideo < 0 && elapsed > 5000) ? "video-unavailable" : "";
     if (gaps_[i] != gap) {
       if (!gaps_[i].empty()) journal_.post("gap-end", elapsed, {{"reason", gaps_[i]}}, h.slot);
       if (!gap.empty()) journal_.post("gap-start", elapsed, {{"reason", gap}}, h.slot);
       gaps_[i] = gap;
     }
-    Json::Object stream{{"slot", h.slot}, {"bindingGeneration", static_cast<double>(participantHistory_[i].size())},
+    Json::Object stream{{"slot", h.slot}, {"bindingGeneration", static_cast<double>(request_.sources[i].generation)},
                         {"state", h.state}, {"videoFrames", static_cast<double>(h.videoFrames)},
                         {"videoLost", static_cast<double>(h.videoLost)}, {"videoDropped", static_cast<double>(h.videoDropped)},
                         {"heldRepeats", static_cast<double>(h.heldRepeats)}, {"audioSamples", static_cast<double>(h.audioSamples)},
@@ -408,13 +410,29 @@ void IsoSession::pollStorage(bool probe) {
   }
 }
 
-void IsoSession::rebind(int slot, std::uint32_t participantId) {
+void IsoSession::hold(int slot, const std::string& reason) {
   for (size_t i = 0; i < recorders_.size(); ++i) {
     if (request_.sources[i].slot != slot) continue;
-    recorders_[i]->setParticipant(participantId);
+    recorders_[i]->setParticipant(0, 0);
+    const auto elapsed = (steadyNow100ns() - epoch100ns_) / 10'000;
+    if (!gaps_[i].empty()) journal_.post("gap-end", elapsed, {{"reason", gaps_[i]}}, slot);
+    held_[i] = gaps_[i] = reason;
+    journal_.post("gap-start", elapsed, {{"reason", reason}}, slot);
+  }
+}
+
+void IsoSession::rebind(int slot, std::uint32_t participantId, std::uint32_t generation) {
+  for (size_t i = 0; i < recorders_.size(); ++i) {
+    if (request_.sources[i].slot != slot) continue;
+    const auto elapsed = (steadyNow100ns() - epoch100ns_) / 10'000;
+    if (!gaps_[i].empty()) journal_.post("gap-end", elapsed, {{"reason", gaps_[i]}}, slot);
+    gaps_[i].clear();
+    held_[i].clear();
+    request_.sources[i].generation = generation;
+    recorders_[i]->setParticipant(participantId, generation);
     participantHistory_[i].push_back(participantId);
     journal_.post("binding", (steadyNow100ns() - epoch100ns_) / 10'000,
-                  {{"bindingGeneration", static_cast<double>(participantHistory_[i].size())}}, slot);
+                  {{"bindingGeneration", static_cast<double>(generation)}}, slot);
   }
   if (active_) writeManifest(false);
 }

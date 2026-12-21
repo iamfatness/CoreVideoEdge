@@ -11,6 +11,40 @@ namespace CoreVideoEdge.Tests;
 public sealed class ViewModelCommandTests
 {
     [Fact]
+    public async Task HeldGuestNeedsCurrentChoiceAndExplicitApproval()
+    {
+        const string json = """
+            {"phase":"in-meeting","rawMedia":{"active":true},"capabilities":{"confirmRebind":1},"rosterRevision":"41",
+             "participants":[{"id":3,"name":"Lee"},{"id":4,"name":"Lee"},{"id":5,"slot":2},{"id":6,"self":true}],
+             "subscriptions":[{"slot":1,"name":"Lee","present":false,"iso":true,"gapMs":6100,
+                               "gapReason":"guest-left","confirmationRequired":true}],
+             "recording":{"active":true,"takeId":"A"}}
+            """;
+        var (vm, node, _) = Make(json);
+        var held = Assert.Single(vm.Routing.HeldSlots);
+        Assert.False(held.CanFree);
+        Assert.False(held.ConfirmCommand.CanExecute(null));
+        Assert.Equal(2, held.Choices.Count);
+        held.Candidate = held.Choices[0];
+        held.CancelCommand.Execute(null);
+        Assert.Null(held.Candidate);
+        held.Candidate = held.Choices[1];
+        vm.Apply(EdgeState.Parse(json.Replace("6100", "7100")));
+        Assert.Contains("7s", held.Gap);
+        Assert.True(held.ConfirmCommand.CanExecute(null));
+        vm.Apply(EdgeState.Parse(json.Replace("41", "42")));
+        await held.ConfirmCommand.ExecuteAsync();
+        Assert.Empty(node.Sent);
+        var current = Assert.Single(vm.Routing.HeldSlots);
+        Assert.Null(current.Candidate);
+        current.Candidate = current.Choices[1];
+        await current.ConfirmCommand.ExecuteAsync();
+        Assert.Equal("""{"cmd":"confirm-rebind","takeId":"A","slot":1,"rosterRevision":"42","candidateId":4}""", Assert.Single(node.Sent));
+        vm.Apply(EdgeState.Parse(json.Replace("confirmRebind", "legacy")));
+        Assert.False(Assert.Single(vm.Routing.HeldSlots).ShowConfirmation);
+    }
+
+    [Fact]
     public async Task OpeningCanBeCancelledAndSavingLocksOutAnotherStart()
     {
         var (vm, node, _) = Make("""{"recording":{"active":false,"phase":"opening","takeId":"A"}}""");

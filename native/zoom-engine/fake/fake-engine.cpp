@@ -1083,8 +1083,9 @@ int main(int argc, char** argv) {
         } else if (ipc_command_is(line, IPC_CMD_SUBSCRIBE_AUDIO)) {
             // Z4a: start a deterministic tone stream over the real ring transport.
             std::string uuid = json_str(line, "source_uuid");
+            const uint32_t pid = json_uint(line, "participant_id");
+            bool mapped = false;
             {
-                const uint32_t pid = json_uint(line, "participant_id");
                 const bool isMix = uuid.rfind("meeting-audio-", 0) == 0;
                 // Mix is keyed at synthetic id 0 (#465); isolate still needs a
                 // real Zoom user id.
@@ -1092,12 +1093,17 @@ int main(int argc, char** argv) {
                     std::lock_guard<std::mutex> lk(g_mtx);
                     auto& target = g_audioTargets[uuid];
                     target.participant_id = pid;
+                    const auto video = g_targets.find(uuid);
+                    mapped = video != g_targets.end() && video->second.participant_id == pid;
                     // The meeting mix has its own audio-only target: fixed
                     // 330Hz keeps program-vs-ISO routing measurable in tests.
                     if (isMix)
                         target.fixedFreq = 330.0;
                 }
             }
+            if (mapped && pid && uuid.rfind("edge-s", 0) == 0)
+                EngineIpc::write(R"({"cmd":"debug","stage":"binding_ready","source_uuid":")" +
+                    json_escape(uuid) + R"(","participant_id":)" + std::to_string(pid) + "}");
             EngineIpc::write(
                 R"({"cmd":"debug","stage":"audio_subscribe","source_uuid":")" +
                 json_escape(uuid) + "\"}");

@@ -12,11 +12,9 @@
 //     asks for 1080p unless the operator explicitly picks 720p or 360p for
 //     that slot (owner, 2026-11-09).
 //
-// A selection owns a stable SLOT (edge-s1..edge-sN). The slot, not the Zoom
-// user id, names the engine's shared-memory regions. When a selected guest
-// drops and rejoins (Zoom hands them a NEW user id), the slot is re-bound to the
-// new id under the same name, so an ISO being recorded keeps writing to the
-// same file instead of losing the guest for the rest of the take.
+// A selection holds its operator slot while absent. No display name or
+// recycled current ID authorizes a return. Only an explicit confirmation
+// creates a new media binding, using new shared memory for both tracks.
 //
 // Pure: no engine, no clock, no I/O. The controller turns Actions into engine
 // commands.
@@ -38,18 +36,21 @@ struct RosterEntry {
   std::uint32_t id = 0;
   std::string name;
   bool isMe = false;
+  std::string persistentId;  // in-memory contradiction check only
+  bool operator==(const RosterEntry&) const = default;
 };
 
 struct Selection {
   int slot = 0;                   // 1..cap, stable for the life of the selection
   std::uint32_t participantId = 0;
-  std::string displayName;        // name at selection; the rebind key
+  std::string displayName;
+  std::string persistentId, originalLabel;
+  std::string gapReason;
   bool present = true;            // false: the guest left; slot held for a rejoin
   bool iso = true;                // record an ISO for this source
   bool fromConfig = false;
   int height = 1080;              // Zoom feed requested: 1080 | 720 | 360
   int fps = 0;                    // ISO + SRT feed rate: 0 = as Zoom sends, 30, 60
-  bool ambiguousName = false;     // once shared, a name alone cannot identify a returning guest
 };
 
 inline bool isSlotFps(int fps) { return fps == 0 || fps == 30 || fps == 60; }
@@ -127,7 +128,6 @@ class SubscriptionBook {
         s.fps = existing->fps;
         s.iso = existing->iso;
         s.fromConfig = existing->fromConfig;
-        s.ambiguousName = existing->ambiguousName;
         const int from = existing->slot;
         out.push_back({SubscriptionAction::Kind::Unsubscribe, from, who.id, "moved"});
         eraseSlot(from);
@@ -144,7 +144,8 @@ class SubscriptionBook {
       }
       s.slot = slot != 0 ? slot : lowestFreeSlot();
       s.participantId = who.id;
-      s.displayName = who.name;
+      s.displayName = s.originalLabel = who.name;
+      s.persistentId = who.persistentId;
       if (!moving) s.fromConfig = reason == "config";
       selections_.push_back(s);
       out.push_back({SubscriptionAction::Kind::Subscribe, s.slot, who.id, reason});
@@ -205,64 +206,79 @@ class SubscriptionBook {
     return "No subscription in slot " + std::to_string(slot) + ".";
   }
 
-  // Reconcile with a fresh, authoritative roster: mark departures, re-bind a
-  // departed slot to a rejoined guest with the same display name, and pick up
-  // config-listed names. Never adds anyone who is neither.
+  void interrupt(const std::string& reason, std::vector<SubscriptionAction>& out) {
+    for (auto& s : selections_) if (s.present) hold(s, reason, out);
+  }
+
+  std::string confirm(int slot, std::uint32_t candidate, const std::vector<RosterEntry>& roster,
+                      std::vector<SubscriptionAction>& out) {
+    if (!candidate || findByParticipant(candidate)) return "Choose an unassigned guest.";
+    const RosterEntry* person = nullptr;
+    for (const auto& r : roster) {
+      if (r.id != candidate) continue;
+      if (r.isMe || person) return "Candidate is not a unique guest.";
+      person = &r;
+    }
+    if (!person) return "That guest is no longer present.";
+    if (!person->persistentId.empty() &&
+        std::count_if(roster.begin(), roster.end(), [&](const auto& r) {
+          return r.persistentId == person->persistentId;
+        }) != 1) return "Identity evidence is ambiguous. Wait for a unique guest.";
+    for (auto& s : selections_) {
+      if (s.slot != slot || s.present) continue;
+      if (!s.persistentId.empty() && !person->persistentId.empty() && s.persistentId != person->persistentId)
+        return "Identity evidence conflicts. A different guest requires a new take.";
+      s.participantId = candidate;
+      s.displayName = person->name;
+      if (!person->persistentId.empty()) s.persistentId = person->persistentId;
+      s.present = true;
+      s.gapReason.clear();
+      out.push_back({SubscriptionAction::Kind::Subscribe, slot, candidate, "confirmed"});
+      return {};
+    }
+    return "The slot is no longer waiting for confirmation.";
+  }
+
   void applyRoster(const std::vector<RosterEntry>& roster, std::vector<SubscriptionAction>& out) {
-    auto inRoster = [&](std::uint32_t id) {
-      return std::any_of(roster.begin(), roster.end(), [&](const RosterEntry& r) { return r.id == id; });
-    };
-    for (auto& s : selections_) {
-      if (s.present && !inRoster(s.participantId)) {
-        s.present = false;
-        // The engine target stays; the slot keeps its regions for the rebind.
-      }
-    }
-    // Back with the same Zoom id (a breakout room returning, a roster gap):
-    // present again, and re-subscribed because the engine dropped it.
-    for (auto& s : selections_) {
-      if (!s.present && inRoster(s.participantId)) {
-        s.present = true;
-        out.push_back({SubscriptionAction::Kind::Subscribe, s.slot, s.participantId, "returned"});
-      }
-    }
     configWarning_.clear();
-    // Never use roster order to decide whose media goes into an existing ISO.
-    auto uniqueGuest = [&](const std::string& name, Selection* held = nullptr) -> const RosterEntry* {
+    for (auto& s : selections_) {
+      if (s.present) {
+        const RosterEntry* match = nullptr;
+        bool conflict = false;
+        for (const auto& r : roster) {
+          if (r.id != s.participantId) continue;
+          if (match || r.isMe || (!r.persistentId.empty() && !s.persistentId.empty() &&
+                                  s.persistentId != r.persistentId)) conflict = true;
+          match = &r;
+        }
+        if (match && !match->persistentId.empty() &&
+            std::count_if(roster.begin(), roster.end(), [&](const auto& r) {
+              return r.persistentId == match->persistentId;
+            }) != 1) conflict = true;
+        if (!match || conflict) hold(s, conflict ? "identity-conflict" : "guest-left", out);
+        else {
+          s.displayName = match->name;
+          if (!match->persistentId.empty()) s.persistentId = match->persistentId;
+        }
+      }
+      if (!s.present) configWarning_ = "A guest is away. Confirm returning guests on Routing.";
+    }
+    auto uniqueGuest = [&](const std::string& name) -> const RosterEntry* {
       const RosterEntry* match = nullptr;
       for (const auto& r : roster) {
         if (r.isMe || !r.id || !namesEqualIgnoreCase(r.name, name)) continue;
         if (match) {
-          if (held) held->ambiguousName = true;
-          else configWarning_ = "Multiple guests named \"" + name + "\". Automatic routing paused for this name.";
+          configWarning_ = "Several guests share a configured name. Select a guest manually.";
           return nullptr;
         }
         match = &r;
       }
       return match;
     };
-    for (auto& s : selections_) {
-      if (s.displayName.empty()) continue;
-      const auto* r = uniqueGuest(s.displayName, &s);
-      if (s.present) continue;
-      if (std::count_if(selections_.begin(), selections_.end(), [&](const Selection& other) {
-            return namesEqualIgnoreCase(other.displayName, s.displayName);
-          }) > 1) {
-        s.ambiguousName = true;
-      }
-      if (s.ambiguousName) {
-        configWarning_ = "Name shared by multiple guests. Holding S" + std::to_string(s.slot) + " for the original Zoom ID.";
-        continue;
-      }
-      if (!r || r->name != s.displayName || findByParticipant(r->id)) continue;
-      s.present = true;
-      s.participantId = r->id;
-      out.push_back({SubscriptionAction::Kind::Subscribe, s.slot, r->id, "rejoined"});
-    }
     for (const auto& wanted : configNames_) {
       if (wanted.empty()) continue;
       const bool alreadyHeld = std::any_of(selections_.begin(), selections_.end(), [&](const Selection& s) {
-        return namesEqualIgnoreCase(s.displayName, wanted);
+        return namesEqualIgnoreCase(s.displayName, wanted) || namesEqualIgnoreCase(s.originalLabel, wanted);
       });
       if (alreadyHeld) continue;
       const auto* match = uniqueGuest(wanted);
@@ -278,6 +294,11 @@ class SubscriptionBook {
   void clear() { selections_.clear(); configWarning_.clear(); }
 
  private:
+  static void hold(Selection& s, const std::string& reason, std::vector<SubscriptionAction>& out) {
+    s.present = false;
+    s.gapReason = reason;
+    out.push_back({SubscriptionAction::Kind::Unsubscribe, s.slot, s.participantId, reason});
+  }
   void eraseSlot(int slot) {
     selections_.erase(std::remove_if(selections_.begin(), selections_.end(),
                                      [&](const Selection& s) { return s.slot == slot; }),

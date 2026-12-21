@@ -9,6 +9,7 @@
 
 #include <algorithm>
 #include <cstdlib>
+#include <cmath>
 #include <filesystem>
 
 namespace corevideo::edge {
@@ -111,6 +112,7 @@ int EdgeController::run() {
     tick();
     publishState();
   }
+  pollConfirmation();
   pollPreflight();
   if (mediaJob_) mediaJob_->cancel = true;
   if (cancelScan_) {
@@ -159,6 +161,9 @@ void EdgeController::handleCommand(const std::string& line) {
     error = cmdJoin(c);
   } else if (cmd == "leave") {
     error = cmdLeave();
+  } else if (cmd == "confirm-rebind") {
+    error = cmdConfirm(c);
+    if (error.empty()) return;
   } else if (cmd == "subscribe") {
     error = cmdSubscribe(c);
   } else if (cmd == "set-fps") {
@@ -265,6 +270,9 @@ std::string EdgeController::cmdJoin(const Json& c) {
   warnings_.clear();
   canEndOtherSession_ = false;
   movingRooms_ = awaitingArrival_ = false;
+  ++rosterRevision_;
+  generations_.clear();
+  holdStart_.clear();
   roster_.clear();
   rosterKnown_ = false;
   rawMediaActive_.reset();
@@ -312,7 +320,7 @@ std::string EdgeController::cmdLeave() {
 
 std::vector<RosterEntry> EdgeController::rosterEntries() const {
   std::vector<RosterEntry> entries;
-  for (const auto& p : roster_) entries.push_back({p.id, p.displayName, p.isMe});
+  for (const auto& p : roster_) entries.push_back({p.id, p.displayName, p.isMe, p.persistentId});
   return entries;
 }
 
@@ -321,7 +329,7 @@ bool EdgeController::slotIsRecording(int slot) const {
 }
 
 std::string EdgeController::cmdSubscribe(const Json& c) {
-  if (phase_ != Phase::InMeeting) return "Join a meeting first.";
+  if (phase_ != Phase::InMeeting || movingRooms_) return "Join a settled meeting first.";
   const auto id = static_cast<std::uint32_t>(c.getNumber("participantId"));
   const auto* onValue = c.get("on");
   const bool on = !onValue || onValue->asBool(true);
@@ -341,14 +349,14 @@ std::string EdgeController::cmdSubscribe(const Json& c) {
              ". Stop recording to move them.";
     }
     if (const auto* occupant = book_.findBySlot(slot);
-        occupant && occupant->participantId != id && slotIsRecording(slot)) {
+        occupant && (!occupant->present || occupant->participantId != id) && slotIsRecording(slot)) {
       return "S" + std::to_string(slot) + " is recording " + occupant->displayName + ". Stop recording to replace them.";
     }
   }
   const int height = static_cast<int>(c.getNumber("resolution", 1080));
   const int fps = static_cast<int>(c.getNumber("fps", 0));
   std::vector<SubscriptionAction> actions;
-  const auto refusal = book_.request({it->id, it->displayName, it->isMe}, on, actions, "operator", slot, height, fps);
+  const auto refusal = book_.request({it->id, it->displayName, it->isMe, it->persistentId}, on, actions, "operator", slot, height, fps);
   applyActions(actions);
   return refusal;
 }
@@ -360,7 +368,7 @@ std::string EdgeController::cmdSetResolution(const Json& c) {
   if (slotIsRecording(slot)) return "The feed resolution is fixed while this slot's ISO is recording. Stop to change it.";
   std::vector<SubscriptionAction> actions;
   const auto refusal = book_.setHeight(slot, static_cast<int>(c.getNumber("resolution", 1080)), actions);
-  zoomGrant_.erase(slotSourceUuid(slot));
+  zoomGrant_.erase(sourceKey(slot));
   applyActions(actions);
   return refusal;
 }
@@ -525,7 +533,7 @@ std::string EdgeController::prepareRequest(IsoSessionRequest& request, Recording
   for (const auto& s : selections) {
     if (!s.iso) continue;
     if (!s.present) return s.displayName + " has left the meeting. Turn their ISO off or remove them before recording.";
-    request.sources.push_back({s.slot, slotSourceUuid(s.slot), s.participantId, s.displayName, s.fps});
+    request.sources.push_back({s.slot, slotSourceUuid(s.slot), s.participantId, s.displayName, generations_.at(s.slot), s.fps});
   }
   if (request.sources.empty()) return "Turn on ISO for at least one subscribed source.";
   return {};
@@ -744,6 +752,10 @@ void EdgeController::stopEngine() {
 
 std::string EdgeController::cmdComms(const std::string& cmd, const Json& c) {
   const bool inMeeting = phase_ == Phase::InMeeting && engine_.running();
+  if ((cmd == "comms-key" || cmd == "comms-latch" || cmd == "comms-assign" || cmd == "comms-tone") &&
+      c.get("on") && c.get("on")->asBool() && (movingRooms_ ||
+        std::any_of(book_.selections().begin(), book_.selections().end(), [](const auto& s) { return !s.present; })))
+    return "Confirm or clear uncertain guest assignments on Routing before using talkback.";
   const auto result = buildCommsEngineLine(cmd, c, inMeeting, comms_ ? &*comms_ : nullptr);
   if (!result.error.empty()) return result.error;
   // No engine, no keys: a release with nothing running is already true.
@@ -752,9 +764,80 @@ std::string EdgeController::cmdComms(const std::string& cmd, const Json& c) {
   return {};
 }
 
+std::string EdgeController::sourceKey(int slot) const {
+  const auto it = generations_.find(slot);
+  return mediaUuid(slotSourceUuid(slot), it == generations_.end() ? 0 : it->second);
+}
+
+std::string EdgeController::cmdConfirm(const Json& c) {
+  const auto slotNumber = c.getNumber("slot"), candidateNumber = c.getNumber("candidateId");
+  if (slotNumber < 1 || slotNumber > book_.cap() || slotNumber != std::floor(slotNumber) ||
+      candidateNumber < 1 || candidateNumber > UINT32_MAX || candidateNumber != std::floor(candidateNumber))
+    return "Choose a held slot and a current guest.";
+  const auto slot = static_cast<int>(slotNumber);
+  const auto candidate = static_cast<std::uint32_t>(candidateNumber);
+  if (phase_ != Phase::InMeeting || movingRooms_ || !rawMediaActive_.value_or(false) || !engineOn_ ||
+      (take_.busy() && take_.phase() != TakePhase::Recording)) return "Wait for a settled room and active media.";
+  if (!c.get("takeId") || !c.get("takeId")->isString() ||
+      c.getString("takeId") != (take_.busy() ? take_.key().id : "") ||
+      c.getString("rosterRevision") != std::to_string(rosterRevision_))
+    return "Take or roster changed. Review the current guests.";
+  if (confirm_) return "Another confirmation is awaiting the engine.";
+  auto next = book_;
+  std::vector<SubscriptionAction> actions;
+  auto error = next.confirm(slot, candidate, rosterEntries(), actions);
+  if (!error.empty()) return error;
+  generations_[slot] = ++generation_;
+  confirm_ = Confirmation{c.getString("id"), c.getString("takeId"), sourceKey(slot), slot, candidate,
+                          rosterRevision_, Clock::now()};
+  sendSubscribe(slot, candidate);
+  markDirty();
+  return {};
+}
+
+void EdgeController::pollConfirmation(const modules::ZoomEngineEvent* ack) {
+  if (!confirm_) return;
+  auto pending = *confirm_;
+  const bool valid = !quit_ && phase_ == Phase::InMeeting && !movingRooms_ && engineOn_ &&
+      rawMediaActive_.value_or(false) && pending.revision == rosterRevision_ &&
+      pending.takeId == (take_.busy() ? take_.key().id : "") &&
+      (!take_.busy() || take_.phase() == TakePhase::Recording) &&
+      Clock::now() - pending.at < std::chrono::seconds(5) && sourceKey(pending.slot) == pending.uuid;
+  if (valid && (!ack || ack->sourceUuid != pending.uuid || ack->participantId != pending.candidate)) return;
+  confirm_.reset();
+  std::vector<SubscriptionAction> actions;
+  const auto error = valid ? book_.confirm(pending.slot, pending.candidate, rosterEntries(), actions)
+                           : "Mapping unconfirmed or stale. The recording gap remains open.";
+  if (!error.empty()) {
+    if (engine_.running()) (void)engine_.send(modules::buildZoomEngineUnsubscribeCommand(pending.uuid));
+    reply(pending.commandId, error);
+  } else {
+    holdStart_.erase(pending.slot);
+    if (slotIsRecording(pending.slot)) {
+      session_.rebind(pending.slot, pending.candidate, generations_.at(pending.slot));
+      sendIsoDemand(pending.slot, isoRingEpoch_);
+    }
+    ++rosterRevision_;
+    output_(Json(Json::Object{{"type","result"}, {"id",pending.commandId}, {"ok",true},
+        {"bindingGeneration", static_cast<double>(generations_.at(pending.slot))}}).stringify(), false);
+  }
+  publishState(true);
+}
+
+void EdgeController::interruptRoutes() {
+  endTransmission();
+  ++rosterRevision_;
+  std::vector<SubscriptionAction> actions;
+  book_.interrupt("room-change", actions);
+  applyActions(actions);
+  rosterKnown_ = false;
+  roster_.clear();
+  received_.clear();
+}
+
 void EdgeController::sendSubscribe(int slot, std::uint32_t participantId) {
   modules::ZoomEngineSubscribeCommand command;
-  command.sourceUuid = slotSourceUuid(slot);
+  command.sourceUuid = sourceKey(slot);
   command.participantId = participantId;
   // 1080p unless the operator explicitly chose 720p/360p for this slot.
   const auto* selection = book_.findBySlot(slot);
@@ -766,13 +849,13 @@ void EdgeController::sendSubscribe(int slot, std::uint32_t participantId) {
 
 void EdgeController::sendUnsubscribe(int slot) {
   sendIsoDemand(slot, 0);
-  (void)engine_.send(modules::buildZoomEngineUnsubscribeCommand(slotSourceUuid(slot)));
-  received_.erase(slotSourceUuid(slot));
-  zoomGrant_.erase(slotSourceUuid(slot));
+  (void)engine_.send(modules::buildZoomEngineUnsubscribeCommand(sourceKey(slot)));
+  received_.erase(sourceKey(slot));
+  zoomGrant_.erase(sourceKey(slot));
 }
 
 void EdgeController::sendIsoDemand(int slot, std::uint32_t epoch) {
-  Json::Object object{{"cmd", "iso_video"}, {"source_uuid", slotSourceUuid(slot)}, {"epoch", static_cast<double>(epoch)}};
+  Json::Object object{{"cmd", "iso_video"}, {"source_uuid", sourceKey(slot)}, {"epoch", static_cast<double>(epoch)}};
   (void)engine_.send(Json(std::move(object)).stringify());
 }
 
@@ -782,17 +865,20 @@ void EdgeController::applyActions(const std::vector<SubscriptionAction>& actions
                      action.kind == SubscriptionAction::Kind::Subscribe ? "subscribe" : "unsubscribe", action.slot,
                      action.participantId, action.reason.c_str());
     if (action.kind == SubscriptionAction::Kind::Subscribe) {
+      holdStart_.erase(action.slot);
+      generations_[action.slot] = ++generation_;
       sendSubscribe(action.slot, action.participantId);
-      if (take_.phase() == TakePhase::Recording && slotIsRecording(action.slot)) {
-        // A recorded guest rejoined under a new Zoom id: same slot, same file.
-        session_.rebind(action.slot, action.participantId);
-        sendIsoDemand(action.slot, isoRingEpoch_);
-      }
     } else {
+      if (const auto* held = book_.findBySlot(action.slot); held && !held->present) {
+        holdStart_[action.slot] = Clock::now();
+        endTransmission();
+        if (take_.phase() == TakePhase::Recording && slotIsRecording(action.slot))
+          session_.hold(action.slot, action.reason);
+      }
       sendUnsubscribe(action.slot);
     }
   }
-  if (!actions.empty()) markDirty();
+  if (!actions.empty()) { ++rosterRevision_; markDirty(); }
 }
 
 void EdgeController::resubscribeAll() {
@@ -898,9 +984,7 @@ void EdgeController::handleNotice(const EngineNotice& notice) {
     case K::Left:
       if (movingRooms_ && phase_ == Phase::InMeeting) {
         // A breakout-room move (or a reconnect) is reported as left + joined.
-        // Keep the engine, the routing slots and the take: guests re-attach by
-        // name when the new room's roster arrives, and ISOs hold their last
-        // frame and write silence through the gap (counted, not hidden).
+        // Retain the take but freeze delivery until explicit confirmation.
         core::nativeLogf("[meeting] moving rooms: keeping engine, slots and take\n");
         // The arrival timeout runs from here, keyed on this flag (not on the
         // rawMedia reason string, which later engine events overwrite).
@@ -911,8 +995,7 @@ void EdgeController::handleNotice(const EngineNotice& notice) {
         received_.clear();
         rawMediaActive_ = false;
         rawMediaReason_ = "moving_rooms";
-        std::vector<SubscriptionAction> none;
-        book_.applyRoster({}, none);  // every slot not present until the new room lists them
+        interruptRoutes();
         break;
       }
       movingRooms_ = awaitingArrival_ = false;
@@ -930,7 +1013,10 @@ void EdgeController::handleNotice(const EngineNotice& notice) {
       stopEngine();
       break;
     case K::Participants: {
+      if (movingRooms_) break;
+      auto previous = rosterEntries();
       roster_ = e.participants;
+      if (previous != rosterEntries()) ++rosterRevision_;
       rosterKnown_ = true;
       std::vector<SubscriptionAction> actions;
       book_.applyRoster(rosterEntries(), actions);
@@ -940,7 +1026,9 @@ void EdgeController::handleNotice(const EngineNotice& notice) {
     case K::ActiveSpeaker:
       break;  // talking flags arrive with the roster
     case K::Frame:
-      if (!e.sourceUuid.empty() && e.width && e.height) received_[e.sourceUuid] = {e.width, e.height, Clock::now()};
+      if (e.width && e.height && std::any_of(book_.selections().begin(), book_.selections().end(),
+          [&](const auto& route) { return route.present && sourceKey(route.slot) == e.sourceUuid; }))
+        received_[e.sourceUuid] = {e.width, e.height, Clock::now()};
       break;
     case K::RawMediaStatus: {
       const bool wasActive = rawMediaActive_.value_or(false);
@@ -967,10 +1055,12 @@ void EdgeController::handleNotice(const EngineNotice& notice) {
       break;
     }
     case K::Debug:
+      if (e.stage == "binding_ready") { pollConfirmation(&e); break; }
       if (notice.meetingStatus && (*notice.meetingStatus == kStatusJoinBreakout ||
                                    *notice.meetingStatus == kStatusLeaveBreakout ||
                                    *notice.meetingStatus == kStatusReconnecting)) {
         if (!movingRooms_) core::nativeLogf("[meeting] room move / reconnect (status %d)\n", *notice.meetingStatus);
+        if (!movingRooms_) interruptRoutes();
         movingRooms_ = true;
         movingSince_ = Clock::now();
         break;
@@ -1097,6 +1187,7 @@ void EdgeController::pollScan() {
 }
 
 void EdgeController::tick() {
+  pollConfirmation();
   pollPreflight();
   pollScan();
   if (mediaRunning_) {
@@ -1144,14 +1235,14 @@ void EdgeController::tick() {
   // Monitor previews follow the routing.
   std::vector<PreviewSlot> previewSlots;
   if (phase_ == Phase::InMeeting && engine_.running()) {
-    for (const auto& s : book_.selections()) previewSlots.push_back({s.slot, slotSourceUuid(s.slot), s.participantId});
+    for (const auto& s : book_.selections()) if (s.present) previewSlots.push_back({s.slot, sourceKey(s.slot), s.participantId});
   }
   preview_.setSlots(engine_.shmPrefix(), std::move(previewSlots));
   // Live feeds to Pro follow the routing too (only while a mode is on).
   std::vector<FeedSlotSpec> feedSlots;
   if (phase_ == Phase::InMeeting && engine_.running()) {
-    for (const auto& s : book_.selections())
-      feedSlots.push_back({s.slot, slotSourceUuid(s.slot), s.participantId, s.displayName, s.fps});
+    for (const auto& s : book_.selections()) if (s.present)
+      feedSlots.push_back({s.slot, sourceKey(s.slot), s.participantId, s.displayName, s.fps});
   }
   feeds_.setSlots(engine_.shmPrefix(), std::move(feedSlots));
 }
@@ -1181,7 +1272,8 @@ Json EdgeController::buildState() const {
       {"recordFolder", recordFolder_},
       {"filePrefix", filePrefix_},
   };
-  state.emplace("capabilities", Json::Object{{"recordingLifecycle", 1}, {"recoveryCatalog", 1}, {"mediaJobs", 1}, {"storagePlan", 1}});
+  state.emplace("capabilities", Json::Object{{"recordingLifecycle", 1}, {"recoveryCatalog", 1}, {"mediaJobs", 1}, {"storagePlan", 1}, {"confirmRebind", 1}});
+  state.emplace("rosterRevision", std::to_string(rosterRevision_));
   const auto& defaults = options_.config.plan;
   state.emplace("storagePlan", Json::Object{{"plannedMinutes", static_cast<double>(defaults.minutes)},
       {"reserveBytes", static_cast<double>(defaults.reserveBytes)}, {"valid", defaults.valid},
@@ -1259,7 +1351,7 @@ Json EdgeController::buildState() const {
     if (const auto* s = book_.findByParticipant(p.id)) {
       row.emplace("slot", s->slot);
       row.emplace("iso", s->iso);
-      const auto r = received_.find(slotSourceUuid(s->slot));
+      const auto r = received_.find(sourceKey(s->slot));
       if (r != received_.end()) {
         Json::Object rec{{"width", static_cast<double>(r->second.width)},
                          {"height", static_cast<double>(r->second.height)},
@@ -1281,7 +1373,14 @@ Json EdgeController::buildState() const {
     Json::Object row{{"slot", s.slot}, {"participantId", static_cast<double>(s.participantId)},
                      {"name", s.displayName}, {"present", s.present}, {"iso", s.iso},
                      {"fromConfig", s.fromConfig}, {"resolution", s.height}, {"fps", s.fps}};
-    if (const auto g = zoomGrant_.find(slotSourceUuid(s.slot)); g != zoomGrant_.end()) {
+    if (s.present) row.emplace("bindingGeneration", static_cast<double>(generations_.at(s.slot)));
+    else {
+      row.emplace("confirmationRequired", true);
+      row.emplace("gapReason", s.gapReason);
+      if (const auto it = holdStart_.find(s.slot); it != holdStart_.end())
+        row.emplace("gapMs", static_cast<double>(msSince(it->second)));
+    }
+    if (const auto g = zoomGrant_.find(sourceKey(s.slot)); g != zoomGrant_.end()) {
       Json::Object zoom;
       if (g->second.grantedHeight) zoom.emplace("granted", g->second.grantedHeight);
       if (g->second.lastRefusedHeight) {

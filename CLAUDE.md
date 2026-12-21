@@ -5,6 +5,11 @@ file in the same change as any substantive work.
 
 ## Scope
 
+- Require operator confirmation after a guest discontinuity. Preserve recording
+  slots, clear Comms keys and latches and require fresh audio and video bindings.
+  Never use names as proof or persist SDK identity values. Run --room-move with
+  the fake engine and check every slate, color signature and guest tone.
+
 - Use RecordingCapacity for both quick preflight and the start-time recheck.
   Report GiB for binary sizes. A small write and a positive space estimate
   cannot qualify hardware, relays or sustained throughput. Keep stop manual.

@@ -12,9 +12,9 @@
 | 04 · Containment | Windows writer jobs, release checks and progress implemented. See the matrix below. Whole-volume and relay stalls remain open. |
 | 05 · Journal | Local journal, reader, four crash windows and repeat scans passed. Physical disconnect drill pending. |
 | 06 · Recovery | Synthetic jobs verified locally. Physical drive removal and operator acceptance pending. |
-| 07 · Identity and Comms | Pending rebind tests and live recipient and room checks. |
+| 07 · Identity and Comms | Manual confirmation and synthetic checks below. Live recipient and room checks remain open. |
 | 08 · Capacity | Quick write, planned duration, reserve and growth estimates tested. Sustained rehearsal, driver changes and physical volume faults pending. |
-| 09 · Combined load | Pending concurrent relay and recording, sync, resource sampling, cycling and soak. |
+| 09 · Combined load | Streaming slate checks below. Concurrent receivers, resource sampling, cycling and soak remain open. |
 | 10 · Handoff | Pending verified copies, independent recorder drill and editorial acceptance. |
 | 11 · Distribution | Pending redaction, signing, upgrade, rollback and clean-machine verification. |
 | 12 · Release | Pending full-show profile, authorized live Zoom with Pro receivers, sign-offs and artifact verification. |
@@ -108,6 +108,12 @@ The hosted [Windows job](https://github.com/iamfatness/CoreVideoEdge/actions/run
 - With matching local FFmpeg and FFprobe 8.1.1, run the validator with --recover-test. One 720p30 ISO, three interrupted 1080p30 ISOs and two ISOs with failed manifest replacement passed. Each recovery decoded both tracks of the source and remuxed copy and compared frame counts and endpoints. One interrupted video reached 15.369767 s and audio reached 15.360000 s. That measures playable media only.
 - Missing tools, an unlisted ID, a stale cancellation, a destination inside the original take, an existing destination file, an audio-only file and unreadable media were rejected or labeled partial as applicable. Cancellation and retry tests preserved original hashes. The isolated lab with --copy-full injected a short write and a disk-full error and left no published or partial output. All four interruption windows still passed.
 - Keep a physical disconnect, application restart with an operator, and editor acceptance open. No FFmpeg binaries are included. A separate verified backup and a second recorder are still required for handoff and redundancy.
+
+## 07 · Guest confirmation and isolation
+
+- Hosted Windows and all three CodeQL checks passed at aa8afac. The local SDK build with rebind passed 145 native, 204 managed and seven harness tests. The isolated lab passed four interruption windows and injected disk-full. Tests cover duplicate names, persistent ID conflict, a rename, an obsolete roster, a stale take, an assigned guest and cancellation. Comms tests exercise losing a recipient, role or virtual microphone and dropping local key renewals during a room move.
+- In a 22 s synthetic room move with three routed guests all stayed held through the return. The fake operator confirmed each guest individually. Each journal contained one matching interval and a fresh binding per slot. All nine slates were observed with 20.6 ms worst skew and 1.5 ms worst camera spread. No foreign colors or tones were detected. Fake IDs were unchanged across rooms. This does not validate real callback ordering, recycled IDs, namesakes in a live room, Comms privacy or a live recipient.
+- The streaming decoder checks each guest's color signature and compares 10 ms audio windows with eight fixture frequencies. Padding, bursts and low-energy packets cannot establish identity. Compare slates across the entire take and count missing and extra events. The 720p30 recovery and plan smoke passed. Eight 1080p30 guests, three silent, ran 20 s with ten slates, 30.0 ms worst skew and 5.1 ms worst spread. Four 60 fps guests converted to 720p30 ran 15 s with eight slates, 9.5 ms worst skew and zero spread. No missing or extra slates in those runs.
 
 ## 08 · Storage and duration
 

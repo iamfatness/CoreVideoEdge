@@ -14,7 +14,7 @@ class IsoProcess {
   [[nodiscard]] bool released() const;
   void begin(std::int64_t epoch);
   void stop(std::int64_t stopAt);
-  void setParticipant(std::uint32_t id);
+  void setParticipant(std::uint32_t id, std::uint32_t generation);
   IsoSourceHealth health();
  private:
   struct Impl;

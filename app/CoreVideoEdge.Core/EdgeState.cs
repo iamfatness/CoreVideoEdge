@@ -27,7 +27,8 @@ public sealed record EdgeParticipant(
 // until the engine reported it. Delivered size is on the participant.
 public sealed record EdgeSubscription(int Slot, uint ParticipantId, string Name, bool Present, bool Iso, bool FromConfig,
     int Resolution = 1080, int? ZoomGranted = null, int? ZoomRefused = null, int? ZoomRefusedCode = null, bool ZoomFailed = false,
-    int Fps = 0);
+    int Fps = 0, bool ConfirmationRequired = false, string? GapReason = null, long? GapMs = null,
+    long? BindingGeneration = null);
 
 public sealed record EdgeIsoStream(
     int Index,
@@ -137,6 +138,7 @@ public sealed record EdgeState
     public IReadOnlyList<string> RecordingWarnings { get; init; } = [];
     public bool MediaJobs { get; init; }
     public MediaJobState? MediaJob { get; init; }
+    public string? RosterRevision { get; init; }
     public bool RecoveryCatalog { get; init; }
     public long Seq { get; init; }
     public string Version { get; init; } = "";
@@ -232,7 +234,8 @@ public sealed record EdgeState
                 Zoom(s) is { } z2 ? (int?)LN(z2, "refused") : null,
                 Zoom(s) is { } z3 ? (int?)LN(z3, "refusedCode") : null,
                 Zoom(s) is { } z4 && B(z4, "failed"),
-                (int)(LN(s, "fps") ?? 0))).ToList()
+                (int)(LN(s, "fps") ?? 0), B(s, "confirmationRequired"), SN(s, "gapReason"), LN(s, "gapMs"),
+                LN(s, "bindingGeneration"))).ToList()
             : new List<EdgeSubscription>();
 
         bool recording = false;
@@ -327,6 +330,8 @@ public sealed record EdgeState
         {
             RecoveryCatalog = root.TryGetProperty("capabilities", out var caps) &&
                 caps.ValueKind == JsonValueKind.Object && L(caps, "recoveryCatalog") == 1,
+            RosterRevision = caps.ValueKind == JsonValueKind.Object && L(caps, "confirmRebind") == 1
+                ? SN(root, "rosterRevision") : null,
             MediaJobs = caps.ValueKind == JsonValueKind.Object && L(caps, "mediaJobs") == 1,
             MediaJob = root.TryGetProperty("mediaJob", out var job) && job.ValueKind == JsonValueKind.Object
                 ? job.Deserialize<MediaJobState>(JsonSerializerOptions.Web) : null,

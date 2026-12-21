@@ -33,9 +33,8 @@ TEST(SubscriptionPolicy, DefaultCapIsEightAndIsEnforced) {
 }
 
 // Breakout move: the node's new room lists nobody it routed; coming back,
-// guests reappear with the SAME Zoom id and must be routed again (the engine
-// dropped every subscription in the move).
-TEST(SubscriptionPolicy, AGuestBackWithTheSameIdIsPresentAndResubscribed) {
+// even a repeated Zoom ID requires confirmation.
+TEST(SubscriptionPolicy, SameIdAfterDiscontinuityNeedsConfirmation) {
   SubscriptionBook book;
   std::vector<SubscriptionAction> actions;
   const auto people = roster(3);
@@ -43,9 +42,16 @@ TEST(SubscriptionPolicy, AGuestBackWithTheSameIdIsPresentAndResubscribed) {
   book.request(people[1], true, actions);
   actions.clear();
   book.applyRoster({}, actions);  // moved: nobody routed is here
-  EXPECT_TRUE(actions.empty());
+  ASSERT_TRUE(actions.size() == 2);
+  EXPECT_EQ(actions.front().kind, SubscriptionAction::Kind::Unsubscribe);
   EXPECT_FALSE(book.selections()[0].present);
+  actions.clear();
   book.applyRoster(people, actions);  // back
+  EXPECT_TRUE(actions.empty());
+  EXPECT_FALSE(book.findBySlot(1)->present);
+  EXPECT_TRUE(book.confirm(1, people[0].id, people, actions).empty());
+  EXPECT_FALSE(book.confirm(2, people[0].id, people, actions).empty());
+  EXPECT_TRUE(book.confirm(2, people[1].id, people, actions).empty());
   EXPECT_EQ(actions.size(), size_t{2});
   EXPECT_TRUE(book.selections()[0].present && book.selections()[1].present);
   EXPECT_EQ(book.selections()[0].slot, 1);
@@ -86,16 +92,20 @@ TEST(SubscriptionPolicy, ARejoinedGuestKeepsTheirSlot) {
   std::vector<SubscriptionAction> actions;
   book.request({101, "Alice", false}, true, actions);
   actions.clear();
-  // Alice drops: slot held, nothing sent.
+  // Alice drops: slot held and old target revoked.
   book.applyRoster({{102, "Bob", false}}, actions);
-  EXPECT_TRUE(actions.empty());
+  ASSERT_TRUE(actions.size() == 1);
+  EXPECT_EQ(actions.front().kind, SubscriptionAction::Kind::Unsubscribe);
+  actions.clear();
   EXPECT_FALSE(book.findBySlot(1)->present);
-  // Alice returns with a new Zoom id: same slot, re-subscribed.
+  // Alice returns with a new Zoom id: the name can only suggest a match.
   book.applyRoster({{102, "Bob", false}, {555, "Alice", false}}, actions);
+  EXPECT_TRUE(actions.empty());
+  EXPECT_TRUE(book.confirm(1, 555, {{555, "Alice"}}, actions).empty());
   ASSERT_TRUE(actions.size() == 1);
   EXPECT_EQ(actions[0].slot, 1);
   EXPECT_EQ(actions[0].participantId, 555u);
-  EXPECT_EQ(actions[0].reason, std::string("rejoined"));
+  EXPECT_EQ(actions[0].reason, std::string("confirmed"));
   EXPECT_TRUE(book.findBySlot(1)->present);
 }
 
@@ -110,14 +120,16 @@ TEST(SubscriptionPolicy, AmbiguousNamesNeverPickTheFirstRosterEntry) {
   ASSERT_TRUE(actions.size() == 1);
   actions.clear();
   book.applyRoster({{102, "Alice"}, {103, "Alice"}}, actions);
-  EXPECT_TRUE(actions.empty());
+  ASSERT_TRUE(actions.size() == 1);
+  EXPECT_EQ(actions.front().kind, SubscriptionAction::Kind::Unsubscribe);
+  actions.clear();
   EXPECT_FALSE(book.findBySlot(1)->present);
   book.applyRoster({{102, "Alice"}}, actions);
   EXPECT_TRUE(actions.empty());  // the remaining namesake is still not identified
   book.applyRoster({{102, "Alice"}, {101, "Alice"}}, actions);
-  ASSERT_TRUE(actions.size() == 1);
-  EXPECT_EQ(actions[0].participantId, 101u);
-  EXPECT_TRUE(book.configWarning().empty());
+  EXPECT_TRUE(actions.empty());
+  EXPECT_FALSE(book.findBySlot(1)->present);
+  EXPECT_FALSE(book.configWarning().empty());
 }
 
 TEST(SubscriptionPolicy, OneNewGuestCannotChooseBetweenTwoDepartedSlots) {
@@ -127,7 +139,8 @@ TEST(SubscriptionPolicy, OneNewGuestCannotChooseBetweenTwoDepartedSlots) {
   book.request({102, "Alice"}, true, actions);
   actions.clear();
   book.applyRoster({{103, "Alice"}}, actions);
-  EXPECT_TRUE(actions.empty());
+  EXPECT_EQ(actions.size(), size_t{2});
+  for (const auto& action : actions) EXPECT_EQ(action.kind, SubscriptionAction::Kind::Unsubscribe);
   EXPECT_FALSE(book.configWarning().empty());
 }
 
@@ -265,4 +278,21 @@ TEST(SubscriptionPolicy, ChangingResolutionResubscribesThatSlot) {
   EXPECT_TRUE(actions.empty());
   EXPECT_FALSE(book.setHeight(7, 720, actions).empty());     // no such slot
   EXPECT_FALSE(book.setHeight(1, 540, actions).empty());     // not a Zoom tier
+}
+
+TEST(SubscriptionPolicy, ContinuousRenameAndContradictoryId) {
+  SubscriptionBook book;
+  std::vector<SubscriptionAction> actions;
+  book.request({101, "First", false, "a"}, true, actions);
+  actions.clear();
+  book.applyRoster({{101, "New", false, "a"}}, actions);
+  EXPECT_TRUE(actions.empty());
+  EXPECT_EQ(book.findBySlot(1)->displayName, "New");
+  book.applyRoster({{101, "New", false, "b"}}, actions);
+  EXPECT_FALSE(book.findBySlot(1)->present);
+  EXPECT_FALSE(book.confirm(1, 101, {{101, "New", false, "b"}}, actions).empty());
+  EXPECT_FALSE(book.confirm(1, 101, {{101, "New"}, {101, "New"}}, actions).empty());
+  EXPECT_FALSE(book.confirm(1, 101, {{101, "Self", true}}, actions).empty());
+  EXPECT_FALSE(book.confirm(1, 333, {{333, "First", false, "a"}, {555, "Other", false, "a"}}, actions).empty());
+  EXPECT_TRUE(book.confirm(1, 333, {{333, "First", false, "a"}}, actions).empty());
 }

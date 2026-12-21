@@ -28,6 +28,7 @@ Every command may carry an `"id"`; the reply echoes it:
 |---|---|---|
 | `join` | `meeting` (link or ID), optional `passcode`, `displayName`, `sdkJwt`, `userZak`, `onBehalfToken`, `appPrivilegeToken`, `endOtherMeeting` | Joins capture-only: camera off, own mic muted (Comms opens the meeting mic only behind a silent virtual mic; see below). Tokens fall back to `COREVIDEO_ZOOM_SDK_JWT`, `COREVIDEO_ZOOM_USER_ZAK`, `COREVIDEO_ZOOM_ON_BEHALF_TOKEN`, `COREVIDEO_ZOOM_APP_PRIVILEGE_TOKEN`; with no JWT, `COREVIDEO_ZOOM_PUBLIC_APP_KEY` or Pro's public app key. Tokens are never logged and are dropped once sent to the engine. `endOtherMeeting:true` only after a same-account collision, and only because the operator asked. |
 | `leave` | | Ends transmission and initiates stop before leaving. Observe the terminal recording phase for file outcomes. |
+| `confirm-rebind` | `takeId`, `slot`, `rosterRevision`, `candidateId` | With `capabilities.confirmRebind: 1`, confirm a returning guest in a held slot. Supply the active take ID or the empty string while idle, the displayed roster revision string and a numeric guest ID. Wait for a terminal reply with a fresh `bindingGeneration` or a refusal. |
 | `subscribe` | `participantId`, `on` (default true), `slot` (optional, 1..cap; omitted = lowest free), `resolution` (optional: 1080 default, 720, 360), `fps` (optional: 0 = as Zoom sends (default), 30, 60) | Video at the requested Zoom feed + isolated audio. A named `slot` is a crosspoint take: a guest routed elsewhere MOVES there (keeping their resolution, rate and ISO arm), and whoever held the slot is REPLACED. Refused past the cap, for an out-of-cap slot, for other resolutions/rates, for this node itself, and when the move or replacement would touch a slot whose ISO is recording (or to turn off such a source). |
 | `set-resolution` | `slot`, `resolution` (1080, 720, 360) | Re-subscribes that slot at the new Zoom feed (an unsubscribe then a subscribe). Refused while that slot's ISO is recording. |
 | `set-fps` | `slot`, `fps` (0, 30, 60) | The slot's output rate: its ISO file and its SRT feed (0 paces SRT at 30). Zoom cannot be asked for a frame rate; 0 records as the guest sends. Refused while that slot's ISO is recording; an SRT feed restarts at the new rate. |
@@ -142,16 +143,20 @@ estimated or defaulted for display.
 - During recording, the node refreshes the disk estimate every five seconds.
   Low space warns the operator. It does not automatically end a take.
 - If multiple guests share a name, automatic config selection waits for a
-  unique match. A routed slot that observed a name collision waits for the
-  original Zoom ID on return. Check `configWarning` before reassigning slots.
+  unique match. After a gap, even the same ID or label requires explicit review.
+  Held subscriptions report confirmationRequired, gapReason and gapMs.
+  Talkback holds and latches clear and new sends are blocked during uncertainty.
+  Confirmations expire on a roster or take change, contradictory identity evidence,
+  or five seconds without a fresh engine mapping for both audio and video.
+  A mapping acknowledges the route. Check received media separately.
 
 ## New state fields (v2)
 
 - `engineOn` (bool): the operator's Engine On choice. `rawMedia.active` is what
   the engine reports; the two differ while the host has not granted yet.
 - `movingRooms: true` while Zoom is moving this node between breakout rooms (or
-  reconnecting). The take, the engine and the routing slots are kept; guests
-  re-attach when the new room's roster arrives.
+  reconnecting). The take continues with held frames and silence. Confirm the
+  returning guests individually on Routing after checking the new roster.
 - `recordFormat`: `{ "width": 1920, "height": 1080 }` (the rate is per slot: `subscriptions[].fps`).
 - `subscriptions[].zoom`: what the SDK's `subscribe()` accepted, from the
   engine's `video_subscribe` lines. `granted` is the tier it accepted; the
