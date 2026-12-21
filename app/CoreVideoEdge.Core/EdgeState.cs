@@ -72,7 +72,9 @@ public sealed record EdgeFeedSlot(
     double? AudioSeconds,
     int? Receivers,         // NDI: connected receivers, measured by the sender
     bool? Connected,        // SRT: Pro's listener reached
-    string? Error);
+    string? Error,
+    string? Encoder = null,
+    long? DiscardedAudioFrames = null);
 
 public sealed record EdgeFeeds(
     string Mode,            // off | ndi | srt
@@ -80,7 +82,8 @@ public sealed record EdgeFeeds(
     int? SrtBasePort,
     int? SrtLatencyMs,
     bool? SrtEncrypted,
-    IReadOnlyList<EdgeFeedSlot> Slots);
+    IReadOnlyList<EdgeFeedSlot> Slots,
+    bool? SrtSoftware = null);
 
 // Comms: Zoom talkback from this node's own participant (docs/PROTOCOL.md
 // "Comms state"). Absent until the engine has reported comms at all.
@@ -287,10 +290,11 @@ public sealed record EdgeState
             var slots = fd.TryGetProperty("slots", out var fs) && fs.ValueKind == JsonValueKind.Array
                 ? fs.EnumerateArray().Select(x => new EdgeFeedSlot(
                     (int)L(x, "slot"), S(x, "target"), S(x, "state"), L(x, "framesSent"), L(x, "framesSkipped"),
-                    DN(x, "audioSeconds"), (int?)LN(x, "receivers"), BN(x, "connected"), SN(x, "error"))).ToList()
+                    DN(x, "audioSeconds"), (int?)LN(x, "receivers"), BN(x, "connected"), SN(x, "error"),
+                    SN(x, "encoder"), LN(x, "discardedAudioFrames"))).ToList()
                 : new List<EdgeFeedSlot>();
             feeds = new EdgeFeeds(S(fd, "mode", "off"), SN(fd, "srtHost"), (int?)LN(fd, "srtBasePort"),
-                (int?)LN(fd, "srtLatencyMs"), BN(fd, "srtEncrypted"), slots);
+                (int?)LN(fd, "srtLatencyMs"), BN(fd, "srtEncrypted"), slots, BN(fd, "srtSoftware"));
         }
 
         EdgeComms? comms = null;

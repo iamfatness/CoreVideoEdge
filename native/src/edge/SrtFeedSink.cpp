@@ -96,6 +96,7 @@ class SrtSink final : public FeedSink {
     std::lock_guard<std::mutex> lock(audioMutex_);
     audioQueue_.insert(audioQueue_.end(), stereo, stereo + static_cast<size_t>(frames) * 2);
     if (audioQueue_.size() > kAudioQueueMax) {  // FFmpeg not reading: bounded, oldest goes
+      discarded_ += (audioQueue_.size() - kAudioQueueMax) / 2;
       audioQueue_.erase(audioQueue_.begin(), audioQueue_.begin() + static_cast<long long>(audioQueue_.size() - kAudioQueueMax));
     }
     audioCv_.notify_one();
@@ -106,6 +107,11 @@ class SrtSink final : public FeedSink {
     return problem_;
   }
   bool connected() override { return connected_.load(); }
+  std::uint64_t audioDiscarded() const override { return discarded_.load(); }
+  std::string encoder() const override {
+    if (!connected_) return {};
+    return usingNvenc_ ? "nvenc" : "libx264";
+  }
 
  private:
   std::vector<std::wstring> argv(bool nvenc, const std::wstring& audioPipe) const {
@@ -157,7 +163,7 @@ class SrtSink final : public FeedSink {
   }
 
   void supervise() {
-    bool nvenc = true;
+    bool nvenc = !settings_.software;
     int attempt = 0;
     while (running_.load()) {
       ++attempt;
@@ -173,6 +179,7 @@ class SrtSink final : public FeedSink {
 
   Outcome runOnce(bool nvenc, int attempt) {
     connected_ = false;
+    usingNvenc_ = nvenc;
     const std::wstring audioPipe = L"\\\\.\\pipe\\corevideo-edge-srt-" + std::to_wstring(GetCurrentProcessId()) + L"-" +
                                    std::to_wstring(slot_) + L"-" + std::to_wstring(attempt);
     HANDLE audio = CreateNamedPipeW(audioPipe.c_str(), PIPE_ACCESS_OUTBOUND | FILE_FLAG_FIRST_PIPE_INSTANCE,
@@ -367,6 +374,8 @@ class SrtSink final : public FeedSink {
   std::filesystem::path ffmpeg_;
   std::atomic<bool> running_{true};
   std::atomic<bool> connected_{false};
+  std::atomic<bool> usingNvenc_{false};
+  std::atomic<std::uint64_t> discarded_{0};
   std::thread supervisor_;
   std::mutex processMutex_;
   HANDLE process_ = nullptr;

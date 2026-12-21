@@ -39,7 +39,7 @@ Every command may carry an `"id"`; the reply echoes it:
 | `record-start` | | Requires Engine On, confirmed active raw media and a settled room. Requires a writable folder with at least 2 GiB and ten minutes of capacity at this load, and at least one armed ISO. All armed guests must be present. All files open or none do. |
 | `record-stop` | optional `expectedTakeId` | Refuses a mismatched ID. Finalizes files in parallel and rewrites `manifest.json`. Returns `ok:false` if any file failed to finalize or the final manifest could not be written. Check `recording.active` and the streams before retrying. The take can be stopped even when saving failed. |
 | `engine` | `on` (default true) | Engine On: `true` asks Zoom for raw media (and asks the host for record permission when this account lacks it); `false` releases it. Refused off while recording. Applies when next in a meeting if sent before joining. The routing is re-sent automatically when raw media returns. |
-| `set-feeds` | `mode` (`off`/`ndi`/`srt`), `srtHost`, `srtBasePort` (10000), `srtLatencyMs` (120), `srtPassphrase` | Live feeds of every routed slot to CoreVideo Pro. NDI source `CoreVideo Edge <node> S<n>`; SRT caller to `srtHost:srtBasePort+n-1` (Pro's SRT input listeners). The passphrase is never logged or published. Refused with the reason when the NDI runtime or FFmpeg is missing. |
+| `set-feeds` | `mode` (`off`/`ndi`/`srt`), `srtHost`, `srtBasePort` (10000), `srtLatencyMs` (120), `srtSoftware`, `srtPassphrase` | Live feeds of every routed slot to CoreVideo Pro. NDI source `CoreVideo Edge <node> S<n>`; SRT caller to `srtHost:srtBasePort+n-1` (Pro's SRT input listeners). The passphrase is never logged or published. Refused with the reason when the NDI runtime or FFmpeg is missing. |
 | `set-record-format` | `height` (1080 or 720) | 16:9 at that height. Not while recording. The frame rate is per slot (`set-fps`); a non-zero `fps` here is refused. Constant 30/60 snaps every frame to the grid; repeats and skips are counted. |
 | `comms-key` | `slot` (0..15) + `on`, or `all:true` + `on` (ALL CALL); optional `leaseMs` (0..60000) | Talkback: hold a channel's talk key. With `leaseMs` the hold drops by itself unless re-sent within that time (re-send while held). See [Comms](#comms-zoom-talkback). |
 | `comms-release-all` | | Every held key and ALL CALL up; latches stay. Never refused. Shutdown also clears latches. |
@@ -178,14 +178,24 @@ estimated or defaulted for display.
 ## Feeds state
 
 `feeds: { "mode": "off|ndi|srt", "srtHost", "srtBasePort", "srtLatencyMs",
-"srtEncrypted": bool, "slots": [ { "slot", "target" (NDI name or SRT URL with
-the passphrase redacted), "state": "starting|waiting|sending|failed",
+"srtEncrypted": bool, "srtSoftware": bool, "slots": [ { "slot", "target" (NDI name or SRT URL with
+the passphrase redacted), "state": "starting|waiting|sending|stopping|failed",
 "framesSent", "framesSkipped" (delivered by Zoom, superseded before they could
 be sent), "audioSeconds", "receivers" (NDI: connected receivers, measured by
 the sender), "connected" (SRT: Pro's listener reached), "error" } ] }`.
 
-SRT feeds are 1920x1080 H.264 (NVENC, else x264 when NVENC is missing or out
-of encode sessions) at a constant 30 fps plus AAC 48 kHz stereo in MPEG-TS,
+A stopping slot cannot start a replacement until its old sender exits. An SRT
+slot reports `encoder` (nvenc or libx264) only after connection and
+`discardedAudioFrames` counts stereo sample frames evicted from the bounded
+audio queue. These counters describe the sender. Verify actual receivers separately.
+
+Nodes publishing `srtSoftware` accept it as a boolean on set-feeds. True uses
+libx264 to reserve hardware sessions for ISO recording. False (default) tries
+NVENC, then libx264 if NVENC cannot open. Omission preserves the prior choice.
+Use the Pro hostname, IPv4 or bracketed IPv6 address without a URL, port or query.
+Updating settings restarts the feeds. Rehearse the exact profile again.
+
+SRT feeds are 1920x1080 H.264 at 30 or 60 fps plus AAC 48 kHz stereo in MPEG-TS,
 studio range. A guest with their camera off is sent as black (after 1 s) so
 their audio still reaches Pro. The SRT passphrase may use letters, digits and
 `- _ . ~ ! * + , : @` (it travels in the SRT URL). NDI feeds pass the source size and

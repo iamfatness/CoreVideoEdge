@@ -37,6 +37,21 @@ TEST(FeedTargets, PassphraseIsValidatedAndNeverShownInState) {
   EXPECT_TRUE(srtUrl(s, 1, false).find("passphrase=correct-horse-battery") != std::string::npos);
 }
 
+TEST(FeedTargets, SrtHostIsAnAddressWithoutUrlOptions) {
+  SrtSettings settings;
+  for (auto host : {"pro.local", "192.0.2.5", "[::1]"}) {
+    settings.host = host;
+    EXPECT_TRUE(validateSrt(settings).empty());
+  }
+  for (auto host : {"pro.local:10000", "pro.local?option", "https://example.invalid", "bad host", "user@host"}) {
+    settings.host = host;
+    EXPECT_FALSE(validateSrt(settings).empty());
+  }
+  settings.host = "pro";
+  settings.basePort = 2147483647;
+  EXPECT_FALSE(validateSrt(settings).empty());
+}
+
 TEST(FeedTargets, SrtNeedsProsAddress) {
   SrtSettings s;
   EXPECT_FALSE(validateSrt(s).empty());

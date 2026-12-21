@@ -77,6 +77,9 @@ const roomStayMs = 4000;
 const roomMoveAtMs = 6000 + Math.round(seconds * 400);  // after join; lands inside the take
 const feeds = args.feeds ? String(args.feeds) : '';  // ndi | srt: live feeds to Pro, verified by a receiver
 const concurrent = args.concurrent === 'true';
+const srtSoftware = args['srt-software'] === 'true';
+if (srtSoftware && (!fake || !concurrent || feeds !== 'srt'))
+  throw new Error('Use --srt-software only with synthetic --feeds srt --concurrent.');
 const cycle = args['receiver-cycle'] === 'true';
 if (cycle && (!concurrent || seconds < 30)) throw new Error('Receiver cycling requires --concurrent and at least 30 seconds.');
 if (concurrent && (!fake || !feeds || roomMove || failManifest || crashNode))
@@ -119,7 +122,7 @@ let resources, storage, sampler, encoders, cycles, slateEvidence;
 function saveReport() {
   writeFileSync(join(outDir, 'results.json'), JSON.stringify({
     schemaVersion: 1, startedUtc, endedUtc: new Date().toISOString(), engine,
-    profile: { wantSources, seconds, fps, silent, roomMove, crashNode, failManifest, feeds, concurrent, cycle, formatHeight, formatFps },
+    profile: { wantSources, seconds, fps, silent, roomMove, crashNode, failManifest, feeds, concurrent, srtSoftware, cycle, formatHeight, formatFps },
     rehearsal, software, bitrate, minutes, storage, encoders, resources, cycles, slateEvidence,
     tools, checks, passed: failures.length === 0,
   }, null, 2) + '\n');
@@ -376,7 +379,7 @@ async function main() {
   }
   if (feeds && !concurrent) await checkFeeds(pickIds);
   const setup = () => concurrent ? startReceivers({mode: feeds, state: () => state, send,
-    check, waitFor, sleep, listeners: listenersInUse, seconds, fps, cycle, bin, outDir, secret: srtSecret,
+    check, waitFor, sleep, listeners: listenersInUse, seconds, fps, cycle, srtSoftware, bin, outDir, secret: srtSecret,
     ffprobe, leaked: () => stateLeaked || diagnostics.leaked}) : null;
   const folder = await send('set-record-folder', { path: outDir });
   check(folder.ok, `record folder set to ${outDir}`);

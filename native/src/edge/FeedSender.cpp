@@ -252,6 +252,8 @@ struct FeedSender::Worker {
       const auto receivers = sink->receivers();
       const auto problem = sink->problem();
       const bool connected = sink->connected();
+      const auto encoder = sink->encoder();
+      const auto discarded = sink->audioDiscarded();
       {
         std::lock_guard<std::mutex> lock(healthMutex);
         health.framesSent = sent;
@@ -261,6 +263,8 @@ struct FeedSender::Worker {
         if (!problem.empty()) { health.state = "failed"; health.error = problem; }
         else if (sent > 0) { health.state = "sending"; health.error.clear(); }
         health.connected = connected;
+        health.encoder = encoder;
+        health.audioDiscarded = discarded;
       }
       if (!did) std::this_thread::sleep_for(std::chrono::milliseconds(2));
     }
@@ -294,7 +298,7 @@ std::string FeedSender::configure(FeedMode mode, const SrtSettings& srt, const s
     std::lock_guard<std::mutex> lock(mutex_);
     const bool changed = mode != mode_ || srt.host != srt_.host || srt.basePort != srt_.basePort ||
                          srt.latencyMs != srt_.latencyMs || srt.passphrase != srt_.passphrase ||
-                         nodeName != nodeName_;
+                         srt.software != srt_.software || nodeName != nodeName_;
     mode_ = mode;
     srt_ = srt;
     nodeName_ = nodeName;

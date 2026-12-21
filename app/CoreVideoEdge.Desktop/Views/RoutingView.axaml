@@ -65,7 +65,9 @@
           <!-- Send to Pro -->
           <Border DockPanel.Dock="Bottom" BorderBrush="{StaticResource HairlineBrush}" BorderThickness="0,1,0,0" Padding="16"
                   IsVisible="{Binding Feeds.Visible}">
-            <v:FeedsView DataContext="{Binding Feeds}" />
+            <ScrollViewer MaxHeight="440">
+              <v:FeedsView DataContext="{Binding Feeds}" />
+            </ScrollViewer>
           </Border>
 
           <TextBlock DockPanel.Dock="Top" Classes="label" Text="Participants" Margin="16,12,16,4" IsVisible="{Binding MatrixVisible}" />
@@ -97,7 +99,9 @@
       <!-- narrow windows: no left column, so Send to Pro sits above the matrix -->
       <Border DockPanel.Dock="Top" x:Name="TopFeeds" IsVisible="False" Background="{StaticResource PanelBrush}"
               BorderBrush="{StaticResource HairlineBrush}" BorderThickness="0,0,0,1" Padding="16,12">
-        <v:FeedsView DataContext="{Binding Feeds}" MaxWidth="560" HorizontalAlignment="Left" />
+        <ScrollViewer MaxHeight="180">
+          <v:FeedsView DataContext="{Binding Feeds}" MaxWidth="560" HorizontalAlignment="Left" />
+        </ScrollViewer>
       </Border>
       <ScrollViewer DockPanel.Dock="Top" MaxHeight="210" Margin="16,8,16,0" IsVisible="{Binding HasDeparted}">
         <StackPanel Spacing="6">

@@ -514,11 +514,14 @@ void EdgeController::pollPreflight() {
     std::string load = std::to_string(armed) + " ISOs, " +
         (options_.config.hardwareEncode ? "hardware requested" : "software requested");
     if (combined) load += ", " + std::to_string(slots.size()) + " " + (mode == FeedMode::Srt ? "SRT" : "NDI") + " feeds";
+    const bool softwareRelay = mode == FeedMode::Srt && feeds_.srt().software;
+    if (mode == FeedMode::Srt) load += softwareRelay ? " on CPU" : " with automatic encoding";
     load += ". Encoder capacity unverified.";
     std::string next = "Test this load with generated media. Check each encoder for software fallback.";
     if (combined && slots.size() >= 8 && armed >= 8)
       next = mode == FeedMode::Srt
-        ? "Eight-way SRT is unqualified. Hardware sessions may run out and switch ISOs to software."
+        ? (softwareRelay ? "Eight-way SRT on CPU is unqualified. Test CPU load and all receivers."
+                         : "Eight-way SRT is unqualified. Rehearse CPU relay encoding to reserve hardware for ISOs.")
         : "Eight-way NDI is unqualified. Check for skipped relay frames with all receivers connected.";
     checks.emplace_back(Json::Object{{"name","encoder"}, {"severity","warning"}, {"evidence",load}, {"action",next}});
     report.emplace("checks", std::move(checks));
@@ -932,11 +935,29 @@ std::string EdgeController::cmdSetFeeds(const Json& c) {
   if (c.get("mode") && !parseFeedMode(c.getString("mode"), mode)) return "Feed mode must be off, ndi or srt.";
   SrtSettings srt = feeds_.srt();
   if (c.get("srtHost")) srt.host = trimCopy(c.getString("srtHost"));
-  if (c.get("srtBasePort")) srt.basePort = static_cast<int>(c.getNumber("srtBasePort"));
-  if (c.get("srtLatencyMs")) srt.latencyMs = static_cast<int>(c.getNumber("srtLatencyMs"));
-  if (c.get("srtPassphrase")) srt.passphrase = c.getString("srtPassphrase");  // never logged, never in state
-  ++feedRevision_;
-  return feeds_.configure(mode, srt, displayName_);
+  auto integer = [&c](const char* key, int lo, int hi, int& field) {
+    const auto* value = c.get(key);
+    if (!value) return true;
+    const auto n = value->asNumber(-1);
+    if (!value->isNumber() || !(n >= lo && n <= hi) || n != static_cast<int>(n)) return false;
+    field = static_cast<int>(n);
+    return true;
+  };
+  if (!integer("srtBasePort", 1024, 65528, srt.basePort)) return "Use a base port from 1024 to 65528.";
+  if (!integer("srtLatencyMs", 20, 8000, srt.latencyMs)) return "Use 20 to 8000 ms of SRT latency.";
+  if (const auto* software = c.get("srtSoftware")) {
+    if (!software->isBool()) return "Choose automatic or software SRT encoding.";
+    srt.software = software->asBool();
+  }
+  if (const auto* passphrase = c.get("srtPassphrase")) {
+    if (!passphrase->isString()) return "SRT passphrase must be a string.";
+    srt.passphrase = c.getString("srtPassphrase");  // never logged, never in state
+  }
+  if (mode != FeedMode::Srt && (c.get("srtHost") || c.get("srtPassphrase") || c.get("srtSoftware")))
+    return "Apply SRT settings in SRT mode.";
+  const auto result = feeds_.configure(mode, srt, displayName_);
+  if (result.empty()) ++feedRevision_;
+  return result;
 }
 
 std::string EdgeController::cmdRecordFormat(const Json& c) {
@@ -1311,6 +1332,7 @@ Json EdgeController::buildState() const {
   {
     const auto srt = feeds_.srt();
     Json::Object feeds{{"mode", feedModeName(feeds_.mode())}};
+    feeds.emplace("srtSoftware", srt.software);
     if (!srt.host.empty()) {
       feeds.emplace("srtHost", srt.host);
       feeds.emplace("srtBasePort", static_cast<double>(srt.basePort));
@@ -1324,7 +1346,11 @@ Json EdgeController::buildState() const {
                        {"framesSkipped", static_cast<double>(h.framesSkipped)},
                        {"audioSeconds", static_cast<double>(h.audioSeconds)}};
       if (h.receivers >= 0) row.emplace("receivers", h.receivers);
-      if (feeds_.mode() == FeedMode::Srt) row.emplace("connected", h.connected);
+      if (feeds_.mode() == FeedMode::Srt) {
+        row.emplace("connected", h.connected);
+        row.emplace("discardedAudioFrames", static_cast<double>(h.audioDiscarded));
+        if (h.connected && !h.encoder.empty()) row.emplace("encoder", h.encoder);
+      }
       if (!h.error.empty()) row.emplace("error", h.error);
       slots.emplace_back(std::move(row));
     }

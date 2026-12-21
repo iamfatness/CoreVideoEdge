@@ -126,7 +126,9 @@ file in the same change as any substantive work.
   NDI_RUNTIME_DIR. SRT resolves an absolute COREVIDEO_FFMPEG_DIR or absolute
   PATH entries and never passes the meeting environment to the child. An old
   sender reports stopping until teardown finishes, holding the slot against
-  reuse. The synthetic CFR slate spans one output period plus one input picture.
+  reuse. The optional srtSoftware setting affects only FFmpeg relay encoding.
+  Test with --srt-software separately from ISO software fallback.
+  The synthetic CFR slate spans one output period plus one input picture.
   Analyze its leading edge. Keep synthetic cadence and timing evidence in results.json.
   Combined rehearsal fails on any additional sender skips during recording.
 - `corevideo-edge-ndi-probe.exe`: receives a named NDI source like Pro's NDI

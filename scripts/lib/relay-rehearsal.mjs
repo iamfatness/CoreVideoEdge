@@ -6,7 +6,7 @@ import { runTool } from './validator-control.mjs';
 // Synthetic reception only. Use a separate process per slot, bound to loopback
 // for SRT. The node must continue writing when one receiver goes away.
 export async function startReceivers({mode, state, send, check, waitFor, sleep, listeners, seconds, fps,
-                                       cycle, bin, outDir, secret, ffprobe, leaked}) {
+                                       cycle, srtSoftware, bin, outDir, secret, ffprobe, leaked}) {
   const ndi = mode === 'ndi';
   const slots = state().subscriptions.map(s => s.slot);
   const all = [];
@@ -47,7 +47,7 @@ export async function startReceivers({mode, state, send, check, waitFor, sleep, 
     cycle && i === 0 ? 10 : Math.ceil(seconds) + 10, 'initial'));
   if (!ndi) { launch(); await sleep(800); }
   const enabled = await send('set-feeds', ndi ? {mode} : {mode, srtHost: '127.0.0.1', srtBasePort: 20000,
-    srtLatencyMs: 120, srtPassphrase: secret});
+    srtLatencyMs: 120, srtPassphrase: secret, srtSoftware});
   if (!check(enabled.ok, mode + ' enabled for concurrent capture')) throw new Error('Relay setup failed');
   if (ndi) {
     if (!await waitFor(() => slots.every(s => status(s)?.state === 'sending'), 15000, 'senders started'))
@@ -57,10 +57,17 @@ export async function startReceivers({mode, state, send, check, waitFor, sleep, 
   if (!await waitFor(complete, 15000, 'all independent receivers connected')) throw new Error('Incomplete reception');
   check(complete(), 'receivers connected before the take');
   const start = feeds().map(f => ({...f}));
+  if (!ndi) {
+    check(state().feeds.srtSoftware === srtSoftware && start.length === slots.length &&
+      start.every(f => srtSoftware ? f.encoder === 'libx264' : ['nvenc','libx264'].includes(f.encoder)),
+      'requested SRT path ' + (srtSoftware ? 'CPU' : 'automatic') + ', measured ' + start.map(f => f.encoder).join(', '));
+  }
   let disrupted = false;
   let resumed = false;
   let sawInterruption = false;
   let unexpectedLoss = 0;
+  let discardedAtReconnect;
+  let priorDiscarded = start.find(f => f.slot === slots[0])?.discardedAudioFrames;
   return {
     async observe(remaining) {
       if (!state().recording?.active) return;
@@ -70,7 +77,11 @@ export async function startReceivers({mode, state, send, check, waitFor, sleep, 
         await sleep(1000);
         receive(slots[0], Math.max(6, Math.ceil(remaining) + 5), 'return');
       }
-      if (disrupted && complete()) resumed = true;
+      if (disrupted && !resumed && complete()) {
+        resumed = true;
+        discardedAtReconnect = status(slots[0]).discardedAudioFrames;
+      }
+      if (!disrupted && !ndi) priorDiscarded = status(slots[0])?.discardedAudioFrames;
       if (!slots.every((slot,i) => (cycle && i === 0 && !resumed) || connected(status(slot)))) ++unexpectedLoss;
     },
     async finish() {
@@ -79,6 +90,16 @@ export async function startReceivers({mode, state, send, check, waitFor, sleep, 
       check(complete() && !unexpectedLoss, 'all receivers connected through record-stop, unexpected disconnect samples ' + unexpectedLoss);
       for (const initial of start) {
         const f = status(initial.slot);
+        if (!ndi) {
+          const disruptedSlot = cycle && initial.slot === slots[0];
+          const discarded = f?.discardedAudioFrames - initial.discardedAudioFrames;
+          const accounted = disruptedSlot && priorDiscarded === initial.discardedAudioFrames &&
+            f?.discardedAudioFrames === discardedAtReconnect && discarded >= 0;
+          check(Number.isSafeInteger(discarded) && (accounted || discarded === 0) &&
+            (srtSoftware ? f?.encoder === 'libx264' : f?.encoder === initial.encoder),
+            'S' + initial.slot + ' SRT ' + f?.encoder + ', discarded audio frames ' + discarded +
+            (disruptedSlot ? ' including deliberate disconnect' : ''));
+        }
         check(f && f.framesSent > initial.framesSent && f.audioSeconds > initial.audioSeconds &&
           f.framesSkipped === initial.framesSkipped,
           'S' + initial.slot + ' relay progressed, skipped frames ' + (f?.framesSkipped - initial.framesSkipped));

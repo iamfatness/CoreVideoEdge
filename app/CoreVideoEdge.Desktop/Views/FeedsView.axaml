@@ -33,6 +33,8 @@
         </StackPanel>
       </Grid>
       <TextBlock Classes="label" Text="{Binding PortsNote}" TextWrapping="Wrap" />
+      <CheckBox IsVisible="{Binding SupportsSoftware}" IsChecked="{Binding Software, Mode=TwoWay}" IsEnabled="{Binding !Busy}"
+                Content="Encode SRT on CPU" ToolTip.Tip="Reserve hardware sessions for ISOs. Rehearse CPU load with all receivers before use." />
       <TextBlock Classes="label" Text="Passphrase" />
       <TextBox Text="{Binding Passphrase}" PasswordChar="&#x2022;" AutomationProperties.Name="SRT passphrase" />
       <TextBlock Classes="label" Text="{Binding PassphraseNote}" TextWrapping="Wrap" />

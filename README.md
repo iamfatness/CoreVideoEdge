@@ -214,7 +214,13 @@ Pro input stays wired when the guest in a slot changes.
   `10000 + n - 1` by default). On Edge set Pro's address, the base port,
   latency (Pro's default 120 ms) and an optional passphrase (same on both
   sides). Each slot calls Pro's matching port: 1080p H.264 at the slot's rate (30, or 60 when the slot is set to 60) + AAC.
-  Needs FFmpeg on the Edge machine (PATH or `COREVIDEO_FFMPEG_DIR`).
+  Needs FFmpeg on the Edge machine (absolute `COREVIDEO_FFMPEG_DIR` or an
+  absolute directory on PATH). To reserve the GPU for ISOs, select **Encode SRT
+  on CPU** before enabling SRT. Rehearse the full load before a show. This can
+  increase CPU load substantially. In the synthetic validator, combine
+  `--feeds srt --concurrent --srt-software --rehearsal --minutes 15 --seconds 60`
+  with the desired source count. Keep ISO software testing (`--software`)
+  separate from relay selection.
 - Pro re-stamps incoming NDI/SRT media on its own clock; Pro's per-input audio
   offset (+-500 ms) is the trim if a feed needs one.
 

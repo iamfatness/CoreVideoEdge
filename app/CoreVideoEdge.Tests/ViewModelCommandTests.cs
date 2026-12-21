@@ -641,6 +641,27 @@ public sealed class ViewModelCommandTests
     }
 
     [Fact]
+    public async Task SrtCpuChoiceIsExplicitAndSurvivesStateRefresh()
+    {
+        const string json = """
+            {"feeds":{"mode":"srt","srtHost":"pro.local","srtSoftware":false,"slots":[
+              {"slot":1,"state":"sending","connected":true,"encoder":"libx264","discardedAudioFrames":48}]}}
+            """;
+        var (vm, node, _) = Make(json);
+        var feeds = vm.Routing.Feeds;
+        Assert.True(feeds.SupportsSoftware);
+        Assert.False(feeds.Software);
+        Assert.Contains("1 on CPU", feeds.Summary);
+        Assert.Contains("48 audio frames discarded", feeds.Summary);
+        Assert.Equal(Tone.Warn, feeds.SummaryTone);
+        feeds.Software = true;
+        vm.Apply(EdgeState.Parse(json));
+        await feeds.ApplySrtCommand.ExecuteAsync();
+        Assert.Contains("\"srtSoftware\":true", node.Sent.Single());
+        Assert.DoesNotContain("srtPassphrase", node.Sent.Single());
+    }
+
+    [Fact]
     public async Task SrtPassphraseIsWriteOnly()
     {
         var (vm, node, _) = Make(InMeeting);

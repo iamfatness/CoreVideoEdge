@@ -39,6 +39,8 @@ struct FeedHealth {
   std::uint64_t audioSeconds = 0;
   int receivers = -1;          // NDI: connected receivers (-1 = not reported)
   bool connected = false;      // SRT: reached Pro's listener
+  std::string encoder;
+  std::uint64_t audioDiscarded = 0; // stereo sample frames lost to a full relay queue
   std::string error;
 };
 
