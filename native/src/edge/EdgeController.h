@@ -12,6 +12,7 @@
 #include "edge/EdgeConfig.h"
 #include "edge/EngineSupervisor.h"
 #include "edge/IsoSession.h"
+#include "edge/TakeLifecycle.h"
 #include "edge/FeedSender.h"
 #include "edge/PreviewPublisher.h"
 #include "edge/SubscriptionPolicy.h"
@@ -41,7 +42,7 @@ struct EdgeOptions {
 
 class EdgeController {
  public:
-  using Output = std::function<void(const std::string& line)>;
+  using Output = std::function<void(std::string line, bool replaceable)>;
 
   EdgeController(EdgeOptions options, Output output);
   ~EdgeController();
@@ -74,7 +75,8 @@ class EdgeController {
   std::string cmdSetResolution(const rpc::Json& c);
   std::string cmdSetFps(const rpc::Json& c);
   std::string cmdRecordStart();
-  std::string cmdRecordStop();
+  void pollTake();
+  bool routesStillReady() const;
   std::string cmdEngine(const rpc::Json& c);
   std::string cmdRecordFormat(const rpc::Json& c);
   std::string cmdSetFeeds(const rpc::Json& c);
@@ -88,7 +90,7 @@ class EdgeController {
   void sendSubscribe(int slot, std::uint32_t participantId);
   void sendUnsubscribe(int slot);
   void sendIsoDemand(int slot, std::uint32_t epoch);
-  void stopTake(const std::string& reason);
+  void stopTake(const std::string& reason, StopCause cause = StopCause::EngineLost);
   std::vector<RosterEntry> rosterEntries() const;
   bool slotIsRecording(int slot) const;
 
@@ -140,7 +142,20 @@ class EdgeController {
   std::string recordFolder_;
   std::string filePrefix_;
 
+  enum class Work { Open, Cancel, Drain };
+  struct Completion {
+    TakeKey key;
+    Work work;
+    std::string error;
+  };
   IsoSession session_;
+  TakeLifecycle take_;
+  std::atomic<bool> cancelOpen_{false};
+  std::future<Completion> operation_;
+  std::vector<IsoSourceRequest> armedSources_;
+  std::string startId_, startedUtc_;
+  std::int64_t transitionSince_ = 0;
+  std::vector<std::string> stopIds_;
   PreviewPublisher preview_;
   FeedSender feeds_;
   std::uint32_t isoRingEpoch_ = 0;

@@ -133,6 +133,10 @@ public sealed record EdgeState
     public IReadOnlyList<EdgeParticipant>? Participants { get; init; }  // null: roster not known
     public IReadOnlyList<EdgeSubscription> Subscriptions { get; init; } = [];
     public bool Recording { get; init; }
+    public string? TakeId { get; init; }
+    public string? RecordingPhase { get; init; }
+    public bool RecordingBusy => Recording || RecordingPhase is "opening" or "stopping" || ResourcesBusy;
+    public bool ResourcesBusy { get; init; }
     public string? RecordingStartedUtc { get; init; }
     public long? RecordingElapsedMs { get; init; }
     public string? SessionDir { get; init; }
@@ -315,6 +319,9 @@ public sealed record EdgeState
             Participants = participants,
             Subscriptions = subscriptions,
             Recording = recording,
+            RecordingPhase = rec.ValueKind == JsonValueKind.Object ? SN(rec, "phase") : null,
+            ResourcesBusy = rec.ValueKind == JsonValueKind.Object && B(rec, "busy"),
+            TakeId = rec.ValueKind == JsonValueKind.Object ? SN(rec, "takeId") : null,
             RecordingStartedUtc = startedUtc,
             RecordingElapsedMs = elapsed,
             SessionDir = sessionDir,

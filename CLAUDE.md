@@ -5,6 +5,12 @@ file in the same change as any substantive work.
 
 ## Scope
 
+- During open and drain only the operation worker owns the session internals.
+  Use the guarded transition snapshot from the controller. Copy the take key
+  into every completion. Keep legacy command replies terminal. See
+  `docs/PROTOCOL.md` for phase and control-pipe semantics. Never assume a
+  successful shutdown proves every file was saved.
+
 - Keep ordinary talkback release distinct from control loss. End transmission
   before waiting for media on quit, leave or EOF. Test take transitions in
   `TakeLifecycleTest.cpp` with injected monotonic times and stale events.

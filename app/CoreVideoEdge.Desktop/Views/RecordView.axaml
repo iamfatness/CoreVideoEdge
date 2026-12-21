@@ -60,6 +60,8 @@
                          IsVisible="{Binding Recording}" />
             </StackPanel>
           </Button>
+          <Button Classes="ghost" Command="{Binding ConfirmStopCommand}" IsVisible="{Binding Opening}"
+                  HorizontalAlignment="Stretch" Content="Cancel opening" />
           <Border IsVisible="{Binding ConfirmStopVisible}" Background="{StaticResource ErrorTintBrush}" CornerRadius="6" Padding="12">
             <StackPanel Spacing="8">
               <TextBlock Text="Stop recording? Every ISO file closes now." TextWrapping="Wrap" />

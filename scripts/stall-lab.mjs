@@ -9,6 +9,10 @@ const [point, seconds = '10'] = process.argv.slice(2);
 if (!['open', 'video', 'audio', 'finalize', 'disk', 'pipe', 'sink', 'baseline'].includes(point)
     || !['10', '65'].includes(seconds)) throw Error('Expected stall stage and 10 or 65 seconds');
 const isolated = process.argv.includes('--isolated');
+const cancel = process.argv.includes('--cancel-open');
+const eof = process.argv.includes('--eof');
+if (eof && point !== 'finalize') throw Error('Use --eof with the finalize fault');
+if (cancel && point !== 'open') throw Error('Use --cancel-open with the open fault');
 const root = resolve(isolated ? 'build/isolated-lab' : 'build/stall-lab');
 const exe = join(root, 'bin/corevideo-edge-stall-lab.exe');
 const out = join(root, 'runs');
@@ -22,7 +26,7 @@ if (seconds === '65') env.EDGE_LAB_LONG = '1';
 else delete env.EDGE_LAB_LONG;
 const start = performance.now();
 const ms = () => Math.round(performance.now() - start);
-const trace = { isolated, point, seconds: Number(seconds), events: [], commands: [], samples: [], privateBytes: [], files: [] };
+const trace = { isolated, cancel, eof, progress: [], phases: [], point, seconds: Number(seconds), events: [], commands: [], samples: [], privateBytes: [], files: [] };
 const save = () => writeFileSync(join(dir, 'trace.json'), JSON.stringify(trace, null, 2));
 const child = spawn(exe, ['--fake', '--config', config], { windowsHide: true, env });
 const closed = new Promise(res => child.once('close', res));
@@ -34,6 +38,11 @@ const watchdog = setTimeout(() => {
 let state;
 const control = new Control(child, s => {
   state = s;
+  if (s.recording?.phase && s.recording.phase !== trace.phases.at(-1)?.phase)
+    trace.phases.push({ phase: s.recording.phase, ms: ms() });
+  if (s.recording?.phase === 'stopping')
+    trace.progress.push({ ms: ms(), closed: s.recording.streams.filter(h => h.state === 'finalized').length,
+      warning: Boolean(s.recording.warning) });
   if (s.recording?.active) trace.samples.push({ ms: ms(), frames: s.recording.streams.map(h => h.videoFrames) });
 });
 let pending = '';
@@ -81,9 +90,15 @@ try {
     await send('subscribe', { participantId: p.id, on: true });
   await send('set-record-folder', { path: dir });
   await until(() => state.participants.filter(p => p.received?.receiving).length === count, 'media');
-  const refused = isolated && point === 'open' && seconds === '65';
+  const refused = cancel || (isolated && point === 'open' && seconds === '65');
   const begin = send('record-start', {}, refused);
-  await Promise.all([begin, control.sleep(500).then(() => send('state'))]);
+  await Promise.all([begin, control.sleep(500).then(async () => {
+    await send('state');
+    if (!cancel) return;
+    const duplicate = await control.send('record-start');
+    if (duplicate.ok) throw Error('Duplicate start accepted');
+    await Promise.all([send('record-stop', {}, true), send('record-stop', {}, true), send('state')]);
+  })]);
   if (refused) {
     await send('state');
     if (state.recording.active || trace.commands.find(c => c.cmd === 'record-start').ok)
@@ -92,20 +107,27 @@ try {
     await until(() => state?.recording?.active && state.recording.streams.length === count, 'recording');
     await control.sleep(point === 'baseline' ? Number(seconds) * 1000 : 3500);
     await send('state');
-    if (point === 'pipe') {
+    if (eof) {
+      control.expectExit();
+      child.stdin.end();
+    } else if (point === 'pipe') {
       // Fill the stdout pipe with forced snapshots before sending stop.
       child.stdout.pause();
-      const snapshots = Array.from({ length: 128 }, () => control.send('state'));
+      // Pad IDs so ordered replies alone fill the pipe even with state coalescing.
+      for (let n = 0; n < 128; ++n)
+        child.stdin.write(JSON.stringify({ id: 'x'.repeat(8192) + n, cmd: 'state' }) + '\n');
       const stop = send('record-stop', {}, true);
       const resume = delay(Number(seconds) * 1000).then(() => child.stdout.resume());
-      await Promise.all([...snapshots, stop, resume]);
+      await Promise.all([stop, resume]);
     } else {
       await Promise.all([send('record-stop', {}, true), control.sleep(250).then(() => send('state'))]);
     }
     await until(() => !state.recording.active && state.recording.streams.length === count, 'terminal state');
   }
-  await send('quit');
-  child.stdin.end();
+  if (!eof) {
+    await send('quit');
+    child.stdin.end();
+  }
   if (await closed !== 0) throw Error('Node failed to exit cleanly');
   clearTimeout(watchdog);
   for (const {slot, path, videoLost, videoDropped, audioLostPackets, encoder} of refused ? [] : state.recording.streams) {
@@ -126,8 +148,23 @@ try {
   if (!refused && trace.files.length !== count) throw Error('Incomplete stream inventory');
   const timedOut = isolated && seconds === '65' && ['audio','video','finalize','sink'].includes(point);
   const stop = trace.commands.find(c => c.cmd === 'record-stop');
-  if (timedOut && (stop.ok || stop.duration > 33000 || state.recording.streams.find(s => s.slot === 2)?.state !== 'failed'))
+  if (timedOut && ((!eof && (stop.ok || stop.duration > 33000)) || state.recording.streams.find(s => s.slot === 2)?.state !== 'failed'))
     throw Error('Worker timeout was not contained and reported');
+  if (trace.phases.length && trace.commands.some(c => c.cmd === 'state' && c.duration > 1000))
+    throw Error('State reply exceeded one second');
+  if (cancel && (trace.phases.some(p => p.phase === 'recording') || trace.phases.at(-1)?.phase !== 'incomplete' ||
+      trace.commands.filter(c => c.cmd === 'record-stop' && !c.ok).length !== 2))
+    throw Error('Cancelled start produced an inconsistent outcome');
+  if (point === 'pipe' && trace.phases.length && trace.files.some(f => f.video > 5))
+    throw Error('Unread output delayed the media stop');
+  if ((point === 'finalize' || point === 'sink') && trace.phases.length &&
+      !trace.progress.some(p => p.closed === 2 && p.warning))
+    throw Error('No delayed-writer warning with two healthy siblings closed');
+  if (trace.phases.length && point !== 'pipe') {
+    const ack = trace.phases.find(p => p.phase === 'stopping');
+    if (!ack || (stop && (ack.ms < stop.sent || ack.ms - stop.sent > 1000)))
+      throw Error('Missing or late stop acknowledgment');
+  }
   trace.complete = true;
 } finally {
   clearTimeout(watchdog);

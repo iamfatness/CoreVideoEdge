@@ -116,7 +116,9 @@ public sealed class MainViewModel : ObservableObject
         if (previous?.Recording == true && !state.Recording && state.Streams.Count > 0)
         {
             var saved = state.Streams.Count(s => s.State == "finalized");
-            if (saved != state.Streams.Count)
+            if (state.RecordingPhase == "incomplete")
+                ShowToast("Recording incomplete. Check Record before handing off files.");
+            else if (saved != state.Streams.Count)
                 ShowToast($"Recording stopped: {saved} of {state.Streams.Count} files saved");
             else if (state.RecordingWarning is not null || state.Streams.Any(s => s.Warning is not null))
                 ShowToast("Files saved with warnings. Check Record.");
@@ -133,7 +135,9 @@ public sealed class MainViewModel : ObservableObject
 
     public void NodeExited(string message)
     {
-        _nodeExited = message;
+        _nodeExited = _state?.RecordingBusy == true
+            ? "Recording status unknown. Check the take folder after the node exits. " + message
+            : message;
         Refresh();
     }
 
@@ -253,17 +257,35 @@ public sealed class MainViewModel : ObservableObject
         ? $"Disk {Format.Bytes(b)} free{(DiskTone == Tone.Error ? ", critically low" : DiskTone == Tone.Warn ? ", low" : "")}"
         : "";
 
+    private sealed record DiskReading(string Path, long? Free, string? Volume, bool? Exists);
+    private Task<DiskReading>? _diskProbe;
+    private string? _sampleFolder;
+    private TimeSpan _probeStarted;
+    public string? SampleVolume { get; private set; }
+    public bool? FolderExists { get; private set; }
+
     private void SampleDisk()
     {
         var folder = _state?.RecordFolder;
-        if (string.IsNullOrWhiteSpace(folder))
+        if (_sampleFolder != folder || (_diskProbe is not null && Clock.Now - _probeStarted > TimeSpan.FromSeconds(3)))
         {
+            _sampleFolder = folder;
             FreeBytes = null;
+            SampleVolume = null;
+            FolderExists = null;
             DiskBytesPerSecond = null;
             _diskSamples.Clear();
-            return;
         }
-        var free = Shell.FreeBytes(folder);
+        if (string.IsNullOrWhiteSpace(folder) || _diskProbe is { IsCompleted: false }) return;
+        var reading = _diskProbe?.IsCompletedSuccessfully == true ? _diskProbe.Result : null;
+        if (_diskProbe?.IsFaulted == true) _ = _diskProbe.Exception;
+        _probeStarted = Clock.Now;
+        _diskProbe = Task.Run(() => new DiskReading(folder, Shell.FreeBytes(folder),
+            Shell.VolumeName(folder), Directory.Exists(folder)));
+        if (reading?.Path != folder) return;
+        SampleVolume = reading.Volume;
+        FolderExists = reading.Exists;
+        var free = reading.Free;
         FreeBytes = free;
         if (free is null || _state?.Recording != true)
         {

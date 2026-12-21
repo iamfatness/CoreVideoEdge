@@ -128,7 +128,8 @@ public sealed class RecordViewModel : ObservableObject
 
     private EdgeState? S => _main.State;
     public bool Recording => S?.Recording == true;
-    public bool Locked => Recording || _starting || _stopping;
+    public bool Opening => S?.RecordingPhase == "opening" && !_stopping;
+    public bool Locked => S?.RecordingBusy == true || _starting || _stopping;
 
     // ------------------------------------------------------------ folder
 
@@ -140,12 +141,12 @@ public sealed class RecordViewModel : ObservableObject
         get
         {
             if (!HasFolder || _main.FreeBytes is not long free) return "";
-            var vol = _main.Shell.VolumeName(Folder);
+            var vol = _main.SampleVolume;
             return $"{Format.Bytes(free)} free{(vol is null ? "" : $" on {vol}")}";
         }
     }
     public Tone FreeTone => _main.DiskTone;
-    public string? FolderError => _folderError ?? (HasFolder && !Directory.Exists(Folder) && !Recording
+    public string? FolderError => _folderError ?? (HasFolder && _main.FolderExists == false && !Locked
         ? "This folder does not exist. The node creates it at start, or choose another folder." : null);
     public bool FolderErrorVisible => FolderError is not null;
 
@@ -221,16 +222,18 @@ public sealed class RecordViewModel : ObservableObject
         }
     }
 
-    public bool PrimaryEnabled => !_starting && !_stopping && (Recording || StartBlockedReason is null);
+    public bool PrimaryEnabled => !Busy && !_main.IsLost && (Recording || (!Locked && StartBlockedReason is null));
     public bool ConfirmStopVisible => _confirmStop && Recording;
-    public bool Busy => _starting || _stopping;
+    public bool Busy => _starting || _stopping || S?.RecordingPhase is "opening" or "stopping";
 
     public string PrimaryText
     {
         get
         {
-            if (_starting) return $"Starting {Format.Plural(_startingCount, "ISO file", "ISO files")}…";
-            if (_stopping)
+            if (_main.IsLost && Locked) return "Recording status unknown";
+            if (Opening) return "Opening ISO files�";
+            if (_starting && S?.RecordingPhase != "stopping") return $"Starting {Format.Plural(_startingCount, "ISO file", "ISO files")}…";
+            if (_stopping || S?.RecordingPhase == "stopping")
             {
                 var total = S?.Streams.Count ?? 0;
                 var closed = S?.Streams.Count(x => x.State is "finalized" or "failed") ?? 0;
@@ -315,7 +318,7 @@ public sealed class RecordViewModel : ObservableObject
                 wanted.Add((st.Slot, r => r.ApplyStream(st, p)));
             }
         }
-        if (!s.Recording && s.Streams.Count == 0)
+        if (!s.RecordingBusy && s.Streams.Count == 0)
         {
             foreach (var sub in s.Subscriptions.Where(x => x.Iso).OrderBy(x => x.Slot))
             {
@@ -355,7 +358,7 @@ public sealed class RecordViewModel : ObservableObject
 
     private static readonly string[] Names =
     [
-        nameof(Recording), nameof(Locked), nameof(Folder), nameof(HasFolder), nameof(FolderShort), nameof(FreeText), nameof(FreeTone),
+        nameof(Recording), nameof(Opening), nameof(Locked), nameof(Folder), nameof(HasFolder), nameof(FolderShort), nameof(FreeText), nameof(FreeTone),
         nameof(FolderError), nameof(FolderErrorVisible), nameof(Prefix), nameof(Height), nameof(FormatKnown),
         nameof(Is1080), nameof(Is720), nameof(FormatPending), nameof(FormatError),
         nameof(FormatErrorVisible), nameof(LockedNote), nameof(ArmedCount), nameof(StartBlockedReason), nameof(PrimaryEnabled),

@@ -11,6 +11,7 @@
 
 #include "core/BoundedAsyncLog.h"
 #include "edge/EdgeConfig.h"
+#include "edge/ControlPipe.h"
 #include "edge/EdgeController.h"
 
 #include <windows.h>
@@ -27,14 +28,6 @@ std::filesystem::path exeDir() {
   wchar_t buffer[MAX_PATH * 4];
   const DWORD n = GetModuleFileNameW(nullptr, buffer, static_cast<DWORD>(std::size(buffer)));
   return std::filesystem::path(std::wstring(buffer, n)).parent_path();
-}
-
-void writeStdout(const std::string& line) {
-  static std::mutex mutex;
-  std::lock_guard<std::mutex> lock(mutex);
-  const std::string out = line + "\n";
-  DWORD written = 0;
-  WriteFile(GetStdHandle(STD_OUTPUT_HANDLE), out.data(), static_cast<DWORD>(out.size()), &written, nullptr);
 }
 
 void usage() {
@@ -79,15 +72,13 @@ int main(int argc, char** argv) {
   for (const auto& error : options.configErrors) corevideo::core::nativeLogf("[config] %s\n", error.c_str());
   corevideo::core::nativeLogf("[edge] corevideo-edge %s engine=%s\n", EDGE_VERSION, options.enginePath.c_str());
 
-  EdgeController controller(std::move(options), writeStdout);
-  std::thread input([&controller] {
-    std::string line;
-    while (std::getline(std::cin, line)) {
-      if (!line.empty() && line.back() == '\r') line.pop_back();
-      if (!line.empty()) controller.postCommand(std::move(line));
-    }
-    controller.postEndOfInput();
+  ControlPipe pipe;
+  EdgeController controller(std::move(options), [&pipe](std::string line, bool state) {
+    pipe.post(std::move(line), state);
   });
-  input.detach();  // blocked in a read on a pipe the parent owns; exiting closes it
-  return controller.run();
+  pipe.start([&controller](std::string line) { controller.postCommand(std::move(line)); },
+             [&controller] { controller.postEndOfInput(); });
+  const int result = controller.run();
+  pipe.close();
+  return result;
 }

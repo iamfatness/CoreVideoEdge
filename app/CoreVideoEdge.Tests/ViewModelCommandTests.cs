@@ -10,6 +10,34 @@ namespace CoreVideoEdge.Tests;
 // reflects what the node's state confirms.
 public sealed class ViewModelCommandTests
 {
+    [Fact]
+    public async Task OpeningCanBeCancelledAndSavingLocksOutAnotherStart()
+    {
+        var (vm, node, _) = Make("""{"recording":{"active":false,"phase":"opening","takeId":"A"}}""");
+        Assert.True(vm.Record.Locked);
+        Assert.True(vm.Record.Opening);
+        Assert.False(vm.Record.PrimaryEnabled);
+        Assert.Equal("A", vm.State!.TakeId);
+        await vm.Record.StopAsync();
+        Assert.Contains("""{"cmd":"record-stop"}""", node.Sent);
+        vm.Apply(EdgeState.Parse("""{"recording":{"active":false,"phase":"stopping","busy":true}}"""));
+        Assert.True(vm.Record.Locked);
+        Assert.False(vm.Record.PrimaryEnabled);
+        vm.Apply(EdgeState.Parse("""{"recording":{"active":false,"phase":"incomplete"}}"""));
+        Assert.False(vm.Record.Locked);
+    }
+
+    [Fact]
+    public void LegacyActiveStateAndControlLossRemainConservative()
+    {
+        var (vm, _, _) = Make("""{"recording":{"active":true}}""");
+        Assert.True(vm.Record.Locked);
+        Assert.True(vm.Record.PrimaryEnabled);
+        vm.NodeExited("Lost the node.");
+        Assert.False(vm.Record.PrimaryEnabled);
+        Assert.Contains("unknown", vm.Record.PrimaryText);
+    }
+
     // Serializes exactly like EdgeNodeClient.SendAsync (minus the id).
     private sealed class RecordingNode : INodeChannel
     {

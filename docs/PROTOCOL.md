@@ -14,6 +14,12 @@ Without it the node uses `corevideo-zoom-engine.exe` beside itself.
 
 ## Commands (stdin)
 
+Use UTF-8 lines up to 65,536 bytes and read stdout continuously. The node
+reserves space for 256 outstanding results. Further input waits for capacity.
+Exceeding the line limit ends the control session. A slow reader can miss
+superseded states. Correlate replies by string ID, as later commands can finish
+while recording operations are pending. A broken control link initiates shutdown.
+
 Every command may carry an `"id"`; the reply echoes it:
 `{"type":"result","id":"7","ok":true}` or
 `{"type":"result","id":"7","ok":false,"error":"<operator-readable reason>"}`.
@@ -21,7 +27,7 @@ Every command may carry an `"id"`; the reply echoes it:
 | cmd | fields | notes |
 |---|---|---|
 | `join` | `meeting` (link or ID), optional `passcode`, `displayName`, `sdkJwt`, `userZak`, `onBehalfToken`, `appPrivilegeToken`, `endOtherMeeting` | Joins capture-only: camera off, own mic muted (Comms opens the meeting mic only behind a silent virtual mic; see below). Tokens fall back to `COREVIDEO_ZOOM_SDK_JWT`, `COREVIDEO_ZOOM_USER_ZAK`, `COREVIDEO_ZOOM_ON_BEHALF_TOKEN`, `COREVIDEO_ZOOM_APP_PRIVILEGE_TOKEN`; with no JWT, `COREVIDEO_ZOOM_PUBLIC_APP_KEY` or Pro's public app key. Tokens are never logged and are dropped once sent to the engine. `endOtherMeeting:true` only after a same-account collision, and only because the operator asked. |
-| `leave` | | Stops a take first (files finalize). |
+| `leave` | | Ends transmission and initiates stop before leaving. Observe the terminal recording phase for file outcomes. |
 | `subscribe` | `participantId`, `on` (default true), `slot` (optional, 1..cap; omitted = lowest free), `resolution` (optional: 1080 default, 720, 360), `fps` (optional: 0 = as Zoom sends (default), 30, 60) | Video at the requested Zoom feed + isolated audio. A named `slot` is a crosspoint take: a guest routed elsewhere MOVES there (keeping their resolution, rate and ISO arm), and whoever held the slot is REPLACED. Refused past the cap, for an out-of-cap slot, for other resolutions/rates, for this node itself, and when the move or replacement would touch a slot whose ISO is recording (or to turn off such a source). |
 | `set-resolution` | `slot`, `resolution` (1080, 720, 360) | Re-subscribes that slot at the new Zoom feed (an unsubscribe then a subscribe). Refused while that slot's ISO is recording. |
 | `set-fps` | `slot`, `fps` (0, 30, 60) | The slot's output rate: its ISO file and its SRT feed (0 paces SRT at 30). Zoom cannot be asked for a frame rate; 0 records as the guest sends. Refused while that slot's ISO is recording; an SRT feed restarts at the new rate. |
@@ -103,6 +109,18 @@ estimated or defaulted for display.
 - `heldRepeats` counts re-queues of the last frame while a camera was off or
   stalled (once a second, so the video track keeps advancing). They are not
   frames and are not in `videoFrames`.
+- Nodes with `capabilities.recordingLifecycle = 1` expose `recording.phase`
+  (`idle`, `opening`, `recording`, `stopping`, `closed` or `incomplete`),
+  `busy` and, after an accepted start, `takeId`. Older clients still see
+  `active` from capture start through drain. Treat opening and stopping as
+  locked even if `active` is false. An absent phase on older nodes means
+  use the legacy active flag. Never infer successful closure from process exit.
+- `record-start` replies after the all-ready barrier or cleanup. A second start
+  is refused while busy. Stop during opening cancels that start. Up to 64
+  concurrent stop requests join one operation. A forced `stopping` snapshot
+  acknowledges receipt. Command results remain terminal. The elapsed capture
+  clock freezes at the first stop. During opening and stopping, `transitionMs`
+  tracks time in that phase. Check stream states and warnings after five seconds.
 - After `record-stop`, `recording.streams` keeps the finished take's final
   health until the next take starts. The manifest sets `complete` only when all
   writers finalized nonempty files. Check per-stream warnings for missing

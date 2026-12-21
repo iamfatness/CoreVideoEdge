@@ -68,6 +68,7 @@ EdgeController::EdgeController(EdgeOptions options, Output output)
 
 EdgeController::~EdgeController() {
   endTransmission();
+  if (operation_.valid()) operation_.wait();
   if (session_.active()) session_.stop();
   preview_.stop();
   feeds_.stopAll();
@@ -96,7 +97,7 @@ int EdgeController::run() {
     std::deque<Item> batch;
     {
       std::unique_lock<std::mutex> lock(queueMutex_);
-      queueCv_.wait_for(lock, std::chrono::milliseconds(100), [this] { return !queue_.empty(); });
+      queueCv_.wait_for(lock, std::chrono::milliseconds(operation_.valid() ? 15 : 100), [this] { return !queue_.empty(); });
       batch.swap(queue_);
     }
     for (auto& item : batch) {
@@ -109,7 +110,13 @@ int EdgeController::run() {
     tick();
     publishState();
   }
-  if (session_.active()) stopTake("Edge is shutting down.");
+  if (take_.busy()) stopTake("Edge is shutting down.", StopCause::Quit);
+  while (operation_.valid()) {
+    operation_.wait_for(std::chrono::milliseconds(50));
+    pollTake();
+    markDirty();
+    publishState();
+  }
   engine_.stop();
   publishState(true);
   return 0;
@@ -123,7 +130,7 @@ void EdgeController::reply(const std::string& id, const std::string& error) {
   Json::Object object{{"type", "result"}, {"ok", error.empty()}};
   if (!id.empty()) object.emplace("id", id);
   if (!error.empty()) object.emplace("error", error);
-  output_(Json(std::move(object)).stringify());
+  output_(Json(std::move(object)).stringify(), false);
 }
 
 void EdgeController::handleCommand(const std::string& line) {
@@ -156,10 +163,10 @@ void EdgeController::handleCommand(const std::string& line) {
   } else if (cmd == "iso") {
     error = cmdIso(c);
   } else if (cmd == "set-record-folder") {
-    if (session_.active()) error = "Stop recording before changing the record folder.";
+    if (take_.busy()) error = "Stop recording before changing the record folder.";
     else recordFolder_ = trimCopy(c.getString("path"));
   } else if (cmd == "set-file-prefix") {
-    if (session_.active()) error = "Stop recording before changing the file prefix.";
+    if (take_.busy()) error = "Stop recording before changing the file prefix.";
     else filePrefix_ = trimCopy(c.getString("prefix")).empty() ? "edge" : trimCopy(c.getString("prefix"));
   } else if (cmd == "engine") {
     error = cmdEngine(c);
@@ -169,8 +176,19 @@ void EdgeController::handleCommand(const std::string& line) {
     error = cmdRecordFormat(c);
   } else if (cmd == "record-start") {
     error = cmdRecordStart();
+    if (error.empty()) {
+      startId_ = id;
+      publishState(true);
+      return;  // reply after all writers open or cleanup completes
+    }
   } else if (cmd == "record-stop") {
-    error = cmdRecordStop();
+    if (!take_.busy()) error = "Not recording.";
+    else if (stopIds_.size() >= 64) error = "Stop is already pending. Wait for completion.";
+    else {
+      stopIds_.push_back(id);
+      stopTake({}, StopCause::Operator);
+      return;
+    }
   } else if (isCommsVerb(cmd)) {
     error = cmdComms(cmd, c);
   } else if (cmd == "quit") {
@@ -245,7 +263,7 @@ std::string EdgeController::cmdLeave() {
   endTransmission();
   movingRooms_ = awaitingArrival_ = false;
   if (phase_ == Phase::Idle) return {};
-  if (session_.active()) stopTake("Stopped because the node left the meeting.");
+  if (take_.busy()) stopTake("Stopped because the node left the meeting.", StopCause::Leave);
   pendingJoin_.reset();
   if (phase_ == Phase::InMeeting || phase_ == Phase::Joining) {
     phase_ = Phase::Leaving;
@@ -265,9 +283,7 @@ std::vector<RosterEntry> EdgeController::rosterEntries() const {
 }
 
 bool EdgeController::slotIsRecording(int slot) const {
-  if (!session_.active()) return false;
-  for (const auto& h : session_.health()) if (h.slot == slot) return true;
-  return false;
+  return take_.armed(slot);
 }
 
 std::string EdgeController::cmdSubscribe(const Json& c) {
@@ -333,13 +349,13 @@ std::string EdgeController::cmdUnsubscribeSlot(const Json& c) {
 }
 
 std::string EdgeController::cmdIso(const Json& c) {
-  if (session_.active()) return "The ISO selection is fixed while recording. Stop to change it.";
+  if (take_.busy()) return "The ISO selection is fixed while recording. Stop to change it.";
   const auto* onValue = c.get("on");
   return book_.setIso(static_cast<int>(c.getNumber("slot")), !onValue || onValue->asBool(true));
 }
 
 std::string EdgeController::cmdRecordStart() {
-  if (session_.active()) return "Already recording.";
+  if (take_.busy()) return "Already recording.";
   if (phase_ != Phase::InMeeting) return "Join a meeting before recording.";
   if (!engineOn_ || !rawMediaActive_.value_or(false) || movingRooms_)
     return "Wait for Zoom raw media to be active in this room before recording.";
@@ -361,38 +377,132 @@ std::string EdgeController::cmdRecordStart() {
     if (!s.present) return s.displayName + " has left the meeting. Turn their ISO off or remove them before recording.";
     request.sources.push_back({s.slot, slotSourceUuid(s.slot), s.participantId, s.displayName, s.fps});
   }
-  const auto refusal = session_.start(request);
-  if (!refusal.empty()) return refusal;
-  // Every file is open and every recorder is polling for its ring: arm the
-  // engine's per-source ISO arrival rings now. They fill from the next frame,
-  // and each recorder maps its ring within one 5 ms poll of it appearing, well
-  // inside the ring's 4-frame depth.
-  for (const auto& source : request.sources) sendIsoDemand(source.slot, request.isoRingEpoch);
+  if (request.sources.empty()) return "Turn on ISO for at least one subscribed source.";
+  GUID guid{};
+  if (FAILED(CoCreateGuid(&guid))) return "Could not allocate a recording ID.";
+  wchar_t id[40]{};
+  StringFromGUID2(guid, id, 40);
+  TakeLifecycle::Mask slots = 0;
+  for (const auto& s : request.sources) slots |= TakeLifecycle::bit(s.slot);
+  char takeId[40]{};
+  if (!WideCharToMultiByte(CP_UTF8, 0, id, -1, takeId, sizeof(takeId), nullptr, nullptr))
+    return "Could not format the recording ID.";
+  if (!take_.open(takeId, slots, steadyNow100ns()))
+    return "Could not reserve the requested slots.";
+  cancelOpen_ = false;
+  armedSources_ = request.sources;
+  transitionSince_ = steadyNow100ns();
+  std::vector<IsoSourceHealth> pending;
+  for (const auto& source : armedSources_) {
+    IsoSourceHealth h;
+    h.slot = source.slot;
+    h.index = static_cast<int>(pending.size()) + 1;
+    h.participantId = source.participantId;
+    h.displayName = source.displayName;
+    h.state = "opening";
+    pending.push_back(std::move(h));
+  }
+  session_.setProgress(std::move(pending));
   recordingWarning_.clear();
-  lastTakeDir_ = session_.sessionDir().string();
+  lastTakeDir_.clear();
   lastTakeHealth_.clear();
-  diskWarning_ = session_.diskWarning();
-  lastDiskCheck_ = Clock::now();
+  diskWarning_.clear();
+  startedUtc_.clear();
+  operation_ = std::async(std::launch::async, [this, key = take_.key(), request = std::move(request)] {
+    try {
+      return Completion{key, Work::Open, session_.prepare(request, cancelOpen_)};
+    } catch (const std::exception&) {
+      session_.cancelPrepared();
+      return Completion{key, Work::Open, "Could not prepare the recording destination or writers."};
+    }
+  });
   return {};
 }
 
-std::string EdgeController::cmdRecordStop() {
-  if (!session_.active()) return "Not recording.";
-  stopTake({});
-  if (!diskWarning_.empty()) return diskWarning_;
-  if (!allIsosFinalized(lastTakeHealth_)) return "Recording stopped. Some ISO files did not finalize. Check Record.";
-  return {};
-}
-
-void EdgeController::stopTake(const std::string& reason) {
-  if (!session_.active()) return;
+void EdgeController::stopTake(const std::string& reason, StopCause cause) {
+  const auto action = take_.stop(cause, steadyNow100ns());
+  if (action == StopAction::None || action == StopAction::AwaitExisting) return;
+  transitionSince_ = take_.stopAt();
   if (!reason.empty()) recordingWarning_ = reason;
-  publishState(true);  // operators see "stopping" before the bounded finalize
-  const auto slots = session_.health();
-  session_.stop();
-  for (const auto& h : slots) sendIsoDemand(h.slot, 0);
-  lastTakeHealth_ = session_.health();
-  diskWarning_ = session_.diskWarning();
+  if (action == StopAction::CancelOpen) {
+    cancelOpen_ = true;
+  } else {
+    lastTakeHealth_ = session_.health();
+    for (auto& h : lastTakeHealth_) if (h.state != "failed") h.state = "finalizing";
+    session_.setProgress(lastTakeHealth_);
+    operation_ = std::async(std::launch::async, [this, key = take_.key(), at = take_.stopAt()] {
+      session_.stop(at);
+      return Completion{key, Work::Drain, session_.diskWarning()};
+    });
+    for (const auto& source : armedSources_) sendIsoDemand(source.slot, 0);
+  }
+  publishState(true);
+}
+
+bool EdgeController::routesStillReady() const {
+  if (quit_ || phase_ != Phase::InMeeting || !engineOn_ || movingRooms_ || !rawMediaActive_.value_or(false))
+    return false;
+  for (const auto& source : armedSources_) {
+    const auto* s = book_.findBySlot(source.slot);
+    if (!s || !s->iso || !s->present || s->participantId != source.participantId || s->fps != source.constantFps)
+      return false;
+  }
+  return true;
+}
+
+void EdgeController::pollTake() {
+  using namespace std::chrono_literals;
+  if (take_.phase() == TakePhase::Opening && !routesStillReady())
+    stopTake("Meeting or routing changed during open.", StopCause::RoutingChanged);
+  if (!operation_.valid() || operation_.wait_for(0ms) != std::future_status::ready) return;
+  // The session belongs exclusively to the background operation until get().
+  auto result = operation_.get();
+  if (result.key != take_.key()) return;
+  if (result.work == Work::Open) {
+    lastTakeDir_ = session_.sessionDir().string();
+    if (result.error.empty() && take_.phase() == TakePhase::Opening && routesStillReady()) {
+      for (const auto& s : armedSources_) take_.writer(result.key, s.slot, WriterEvent::Ready);
+      if (take_.begin(result.key, steadyNow100ns())) {
+        session_.begin(take_.epoch());
+        startedUtc_ = session_.startedUtc();
+        for (const auto& s : armedSources_) sendIsoDemand(s.slot, isoRingEpoch_);
+        lastDiskCheck_ = {};
+        publishState(true);
+        reply(startId_, {});
+        startId_.clear();
+        return;
+      }
+    }
+    if (result.error.empty()) {
+      stopTake("Recording cancelled before start.", StopCause::RoutingChanged);
+      operation_ = std::async(std::launch::async, [this, key = result.key] {
+        session_.cancelPrepared();
+        return Completion{key, Work::Cancel, "Recording cancelled before start."};
+      });
+      return;
+    }
+    if (take_.phase() == TakePhase::Opening) stopTake(result.error, StopCause::OpenFailed);
+  }
+
+  const bool drained = result.work == Work::Drain;
+  if (drained) {
+    lastTakeHealth_ = session_.health();
+    for (const auto& h : lastTakeHealth_)
+      take_.writer(result.key, h.slot, h.state == "finalized" && h.bytes > 0
+          ? WriterEvent::Finalized : WriterEvent::Failed);
+    diskWarning_ = result.error;
+  }
+  take_.finish(result.key, drained && result.error.empty(), true);
+  if (take_.phase() == TakePhase::Incomplete && result.error.empty())
+    result.error = "Recording stopped. Some ISO files did not finalize. Check Record.";
+  if (!result.error.empty() && recordingWarning_.empty()) recordingWarning_ = result.error;
+  publishState(true);
+  if (!drained) {
+    reply(startId_, result.error);
+    startId_.clear();
+  }
+  for (const auto& id : stopIds_) reply(id, result.error);
+  stopIds_.clear();
 }
 
 // ---------------------------------------------------------------------------
@@ -404,7 +514,7 @@ void EdgeController::fail(const std::string& message) {
   movingRooms_ = awaitingArrival_ = false;
   core::nativeLogf("[edge] failed: %s\n", message.c_str());
   lastError_ = message;
-  if (session_.active()) stopTake("Stopped: " + message);
+  if (take_.busy()) stopTake("Stopped: " + message);
   stopEngine();
   pendingJoin_.reset();
   phase_ = Phase::Failed;
@@ -472,7 +582,7 @@ void EdgeController::applyActions(const std::vector<SubscriptionAction>& actions
                      action.participantId, action.reason.c_str());
     if (action.kind == SubscriptionAction::Kind::Subscribe) {
       sendSubscribe(action.slot, action.participantId);
-      if (slotIsRecording(action.slot)) {
+      if (take_.phase() == TakePhase::Recording && slotIsRecording(action.slot)) {
         // A recorded guest rejoined under a new Zoom id: same slot, same file.
         session_.rebind(action.slot, action.participantId);
         sendIsoDemand(action.slot, isoRingEpoch_);
@@ -488,14 +598,14 @@ void EdgeController::resubscribeAll() {
   for (const auto& s : book_.selections()) {
     if (!s.present) continue;
     sendSubscribe(s.slot, s.participantId);
-    if (slotIsRecording(s.slot)) sendIsoDemand(s.slot, isoRingEpoch_);
+    if (take_.phase() == TakePhase::Recording && slotIsRecording(s.slot)) sendIsoDemand(s.slot, isoRingEpoch_);
   }
 }
 
 std::string EdgeController::cmdEngine(const Json& c) {
   const auto* onValue = c.get("on");
   const bool on = !onValue || onValue->asBool(true);
-  if (!on && session_.active()) return "Stop recording before turning the engine off (the ISOs would go black).";
+  if (!on && take_.busy()) return "Stop recording before turning the engine off (the ISOs would go black).";
   engineOn_ = on;
   if (phase_ != Phase::InMeeting) return {};  // applies when the node is next in a meeting
   // On: (re)request raw data; asks the host for record permission when this
@@ -517,7 +627,7 @@ std::string EdgeController::cmdSetFeeds(const Json& c) {
 }
 
 std::string EdgeController::cmdRecordFormat(const Json& c) {
-  if (session_.active()) return "Stop recording before changing the record format.";
+  if (take_.busy()) return "Stop recording before changing the record format.";
   const int height = static_cast<int>(c.getNumber("height", recordHeight_));
   if (height != 1080 && height != 720) return "Record resolution must be 1080 or 720.";
   // The frame rate moved to each routed slot (owner 2026-11-09): set-fps.
@@ -605,7 +715,7 @@ void EdgeController::handleNotice(const EngineNotice& notice) {
       }
       movingRooms_ = awaitingArrival_ = false;
       endTransmission();
-      if (session_.active()) stopTake("Stopped because the meeting ended or this node was removed.");
+      if (take_.busy()) stopTake("Stopped because the meeting ended or this node was removed.");
       // A failed join is followed by `left`; keep the engine's specific reason
       // (live 2026-11-09: "does not admit anonymous apps" was overwritten).
       if (phase_ == Phase::InMeeting) lastError_ = "The meeting ended or this node was removed from it.";
@@ -709,7 +819,7 @@ void EdgeController::tick() {
     // Left for a room move but never arrived anywhere: it was a real leave.
     movingRooms_ = awaitingArrival_ = false;
     endTransmission();
-    if (session_.active()) stopTake("Stopped because the node never arrived in the new room.");
+    if (take_.busy()) stopTake("Stopped because the node never arrived in the new room.");
     lastError_ = "Zoom moved this node but it never arrived in a room.";
     phase_ = Phase::Idle;
     roster_.clear();
@@ -722,12 +832,16 @@ void EdgeController::tick() {
     phase_ = Phase::Idle;
     markDirty();
   }
-  if (session_.active()) {
-    if (now - lastDiskCheck_ > std::chrono::seconds(5)) {
-      lastDiskCheck_ = now;
-      diskWarning_ = session_.diskWarning();
-    }
-    markDirty();  // health counters move continuously while recording
+  pollTake();
+  if (take_.busy()) markDirty();
+  if (take_.phase() == TakePhase::Recording) {
+    const bool probe = now - lastDiskCheck_ > std::chrono::seconds(5);
+    if (probe) lastDiskCheck_ = now;
+    session_.pollStorage(probe);
+    diskWarning_ = session_.diskWarning();
+    for (const auto& h : session_.health())
+      if (h.state == "failed") take_.writer(take_.key(), h.slot, WriterEvent::Failed);
+    if (take_.needsStop()) stopTake("All ISO writers failed.", StopCause::AllFailed);
   }
   if (phase_ == Phase::InMeeting) markDirty();  // "receiving" ages
   // Monitor previews follow the routing.
@@ -751,11 +865,11 @@ void EdgeController::tick() {
 
 void EdgeController::publishState(bool force) {
   const auto now = Clock::now();
-  const auto interval = session_.active() ? std::chrono::milliseconds(500) : std::chrono::milliseconds(250);
+  const auto interval = take_.busy() ? std::chrono::milliseconds(500) : std::chrono::milliseconds(250);
   if (!force && (!dirty_ || now - lastPublish_ < interval)) return;
   dirty_ = false;
   lastPublish_ = now;
-  output_(buildState().stringify());
+  output_(buildState().stringify(), true);
 }
 
 Json EdgeController::buildState() const {
@@ -770,6 +884,7 @@ Json EdgeController::buildState() const {
       {"recordFolder", recordFolder_},
       {"filePrefix", filePrefix_},
   };
+  state.emplace("capabilities", Json::Object{{"recordingLifecycle", 1}});
   state.emplace("engineOn", engineOn_);
   {
     const auto srt = feeds_.srt();
@@ -878,16 +993,27 @@ Json EdgeController::buildState() const {
   state.emplace("subscriptions", Json(std::move(selections)));
 
   // Recording: live health while a take runs; the last take's final health after.
-  const bool active = session_.active();
-  const auto healths = active ? session_.health() : lastTakeHealth_;
-  Json::Object recording{{"active", active}};
+  const bool active = take_.busy() && take_.epoch() > 0;
+  const auto healths = take_.phase() == TakePhase::Recording ? session_.health()
+      : take_.busy() ? session_.progress() : lastTakeHealth_;
+  Json::Object recording{{"active", active}, {"phase", take_.phaseName()}, {"busy", take_.busy()}};
+  if (!take_.key().id.empty()) recording.emplace("takeId", take_.key().id);
   if (active) {
-    recording.emplace("startedUtc", session_.startedUtc());
-    recording.emplace("elapsedMs", static_cast<double>((steadyNow100ns() - session_.epoch100ns()) / 10'000));
+    recording.emplace("startedUtc", startedUtc_);
+    recording.emplace("elapsedMs", static_cast<double>(((take_.stopAt() ? take_.stopAt() : steadyNow100ns()) - take_.epoch()) / 10'000));
   }
   if (!lastTakeDir_.empty()) recording.emplace("sessionDir", lastTakeDir_);
   std::string warning = recordingWarning_;
   if (warning.empty()) warning = diskWarning_;
+  if (take_.phase() == TakePhase::Opening || take_.phase() == TakePhase::Stopping) {
+    const auto waiting = (steadyNow100ns() - transitionSince_) / 10'000;
+    recording.emplace("transitionMs", static_cast<double>(waiting));
+    if (warning.empty() && waiting >= 5000) {
+      warning = take_.phase() == TakePhase::Opening ? "Still opening the take." : "Still closing the take.";
+      for (const auto& h : healths)
+        if (h.state == "opening" || h.state == "finalizing") warning += " Waiting for S" + std::to_string(h.slot) + ".";
+    }
+  }
   if (active && rawMediaActive_ && !*rawMediaActive_ && warning.empty()) {
     warning = "Zoom raw data is not active (the host has not allowed this node to record). ISOs hold black and silence until it is.";
   }
@@ -922,7 +1048,7 @@ Json EdgeController::buildState() const {
     if (h.bytes > 0) row.emplace("bytes", static_cast<double>(h.bytes));
     std::string streamWarning = isoMediaWarning(h);
     if (streamWarning.empty() && active && h.state == "recording") {
-      if (h.msSinceVideo < 0 && (steadyNow100ns() - session_.epoch100ns()) > 50'000'000)
+      if (h.msSinceVideo < 0 && ((take_.stopAt() ? take_.stopAt() : steadyNow100ns()) - take_.epoch()) > 50'000'000)
         streamWarning = "No video received yet.";
       else if (h.msSinceVideo > 3000)
         streamWarning = "No video for " + std::to_string(h.msSinceVideo / 1000) + " s.";

@@ -21,7 +21,8 @@
     <KeyBinding Gesture="Escape" Command="{Binding Monitor.CloseTileCommand}" />
   </Window.KeyBindings>
 
-  <Grid RowDefinitions="48,Auto,*">
+  <Grid>
+  <Grid x:Name="Workspace" RowDefinitions="48,Auto,*">
     <!-- ================================================= header -->
     <Border Grid.Row="0" Background="{StaticResource PanelBrush}" BorderBrush="{StaticResource HairlineBrush}" BorderThickness="0,0,0,1">
       <DockPanel Margin="16,0">
@@ -178,15 +179,37 @@
         <Border Background="{StaticResource RaisedBrush}" CornerRadius="8" Padding="24" MaxWidth="480"
                 HorizontalAlignment="Center" VerticalAlignment="Center" BoxShadow="0 8 24 0 #8C000000">
           <StackPanel Spacing="16">
-            <TextBlock Classes="section" Text="A take is recording" />
-            <TextBlock TextWrapping="Wrap" Text="Closing stops it and finalizes every ISO file first." Classes="secondary" />
+            <TextBlock Classes="section" Text="A take is in progress" />
+            <TextBlock TextWrapping="Wrap" Text="Closing stops this take. Wait for the node to report which files closed." Classes="secondary" />
             <StackPanel Orientation="Horizontal" Spacing="8" HorizontalAlignment="Right">
-              <Button x:Name="KeepRecordingButton" Classes="ghost" Content="Keep recording" />
+              <Button x:Name="KeepRecordingButton" Classes="ghost" Content="Stay in Edge" />
               <Button x:Name="StopAndCloseButton" Classes="rec" Content="Stop and close" />
             </StackPanel>
           </StackPanel>
         </Border>
       </Border>
     </Grid>
+  </Grid>
+    <Border x:Name="Saving" IsVisible="False" Background="#B0000000">
+      <Border Background="{StaticResource RaisedBrush}" CornerRadius="8" Padding="24" Width="560"
+              HorizontalAlignment="Center" VerticalAlignment="Center">
+        <StackPanel Spacing="14">
+          <TextBlock x:Name="SavingTitle" Classes="section" Text="Closing CoreVideo Edge" />
+          <TextBlock x:Name="SavingStatus" TextWrapping="Wrap" AutomationProperties.LiveSetting="Polite" />
+          <ScrollViewer MaxHeight="240" IsVisible="False" x:Name="SavingDetails">
+            <TextBlock x:Name="SavingFiles" TextWrapping="Wrap" Classes="secondary" />
+          </ScrollViewer>
+          <TextBlock x:Name="SavingRisk" TextWrapping="Wrap" IsVisible="False"
+                     Text="Force exit can leave these files unreadable. Check the originals before recovery. Only continue if waiting is no longer possible." />
+          <WrapPanel Orientation="Horizontal" HorizontalAlignment="Right">
+            <Button x:Name="DetailsButton" Classes="ghost" Content="View details" Margin="4" />
+            <Button x:Name="EmergencyButton" IsVisible="False" Classes="ghost" Content="Emergency exit…" Margin="4" />
+            <Button x:Name="WaitButton" Classes="ghost" Content="Wait" Margin="4" />
+            <Button x:Name="ForceButton" IsVisible="False" Classes="rec" Content="Force exit" Margin="4" />
+            <Button x:Name="DoneButton" IsVisible="False" Classes="ghost" Content="Close" Margin="4" />
+          </WrapPanel>
+        </StackPanel>
+      </Border>
+    </Border>
   </Grid>
 </Window>

@@ -96,10 +96,16 @@ std::string isoFileName(int index, const std::string& displayName, const std::st
 
 IsoSession::~IsoSession() {
   if (active_) stop();
+  else if (stoppedUtc_.empty()) cancelPrepared();
 }
 
-std::string IsoSession::start(const IsoSessionRequest& request) {
+std::string IsoSession::prepare(const IsoSessionRequest& request, const std::atomic<bool>& cancelled) {
   if (active_) return "Already recording.";
+  volumeWarning_.clear();
+  manifestError_.clear();
+  manifestDirty_ = false;
+  sessionDir_.clear();
+  recorders_.clear();
   if (request.sources.empty()) return "Turn on ISO for at least one subscribed source.";
   if (request.folder.empty()) return "Choose a record folder first.";
   std::error_code ec;
@@ -113,6 +119,7 @@ std::string IsoSession::start(const IsoSessionRequest& request) {
   lab::block("disk", 2);
 #endif
   const auto space = std::filesystem::space(folder, ec);
+  if (cancelled.load()) return "Opening cancelled.";
   if (ec) return "Cannot read free space for " + folder.string() + ": " + ec.message() + ".";
   const auto disk = estimateDisk(space.available, request.sources.size(), request.writer);
   if (!disk.refusal.empty()) return disk.refusal;
@@ -148,6 +155,10 @@ std::string IsoSession::start(const IsoSessionRequest& request) {
   std::string failure;
   int index = 0;
   for (const auto& source : request_.sources) {
+    if (cancelled.load()) {
+      failure = "Opening cancelled.";
+      break;
+    }
     ++index;
     IsoSourceConfig config;
     config.index = index;
@@ -167,41 +178,70 @@ std::string IsoSession::start(const IsoSessionRequest& request) {
       failure = error;
       break;
     }
+    auto ready = recorder->health();
+    ready.state = "ready";
+    updateProgress(ready);
     recorders_.push_back(std::move(recorder));
     participantHistory_.push_back({source.participantId});
   }
   if (!failure.empty()) {
     // All or nothing: a take that silently lacks one requested ISO is the
     // failure this whole design exists to prevent.
-    const auto now = steadyNow100ns();
-    for (auto& recorder : recorders_) recorder->stop(now);
-    recorders_.clear();
-#ifndef EDGE_ISOLATE_LAB
-    std::filesystem::remove_all(dir, ec);
-#endif
-    sessionDir_.clear();
+    cancelPrepared();  // preserve artifacts for recovery
     return failure;
   }
+  return {};
+}
+
+void IsoSession::setProgress(std::vector<IsoSourceHealth> snapshot) {
+  std::lock_guard lock(progressMutex_);
+  progress_ = std::move(snapshot);
+}
+
+void IsoSession::updateProgress(const IsoSourceHealth& stream) {
+  std::lock_guard lock(progressMutex_);
+  for (auto& current : progress_)
+    if (current.slot == stream.slot) current = stream;
+}
+
+std::vector<IsoSourceHealth> IsoSession::progress() const {
+  std::lock_guard lock(progressMutex_);
+  return progress_;
+}
+
+void IsoSession::cancelPrepared() {
+  if (active_ || recorders_.empty()) return;
+  const auto now = steadyNow100ns();
+  for (auto& recorder : recorders_) recorder->stop(now);
+  recorders_.clear();
+}
+
+void IsoSession::begin(std::int64_t epoch100ns) {
   // ONE epoch for every file in the take (Pro: one RecordingPtsClock epoch
   // across all ISO writers), so a clap lands at the same timestamp everywhere.
   // Taken after every file is open: no file's head waits on another's setup.
-  epoch100ns_ = steadyNow100ns();
+  epoch100ns_ = epoch100ns;
   startedUtc_ = utcNowIso8601();
   for (auto& recorder : recorders_) recorder->begin(epoch100ns_);
   active_ = true;
   writeManifest(false);
-  core::nativeLogf("[iso] take started: %s (%zu ISO)\n", dir.string().c_str(), recorders_.size());
-  return {};
+  core::nativeLogf("[iso] take started: %s (%zu ISO)\n", sessionDir_.string().c_str(), recorders_.size());
 }
 
-void IsoSession::stop() {
+void IsoSession::stop(std::int64_t stopAt) {
   if (!active_) return;
-  const auto stopAt = steadyNow100ns();
+  if (!stopAt) stopAt = steadyNow100ns();
   std::vector<std::future<void>> stopping;
   for (auto& recorder : recorders_) {
-    stopping.push_back(std::async(std::launch::async, [&recorder, stopAt] { recorder->stop(stopAt); }));
+    stopping.push_back(std::async(std::launch::async, [this, worker = recorder.get(), stopAt] {
+      worker->stop(stopAt);
+      updateProgress(worker->health());
+    }));
   }
-  for (auto& f : stopping) f.wait();
+  for (auto& f : stopping) f.get();
+  if (manifestWrite_.valid()) manifestError_ = manifestWrite_.get();
+  manifestDirty_ = false;
+  volumeWarning_.clear();
   stoppedUtc_ = utcNowIso8601();
   writeManifest(true);
   active_ = false;
@@ -214,15 +254,30 @@ std::vector<IsoSourceHealth> IsoSession::health() const {
   return out;
 }
 
-std::string IsoSession::diskWarning() const {
-  if (!manifestError_.empty()) return manifestError_;
-  if (!active_) return {};
-  std::error_code ec;
-  const auto space = std::filesystem::space(sessionDir_, ec);
-  if (ec) return "Cannot read free space on the record volume: " + ec.message() + ".";
-  const auto disk = estimateDisk(space.available, request_.sources.size(), request_.writer);
-  if (!disk.refusal.empty()) return "Disk nearly full. " + disk.warning + " Stop soon to finalize the files.";
-  return disk.warning;
+void IsoSession::pollStorage(bool probe) {
+  using namespace std::chrono_literals;
+  if (manifestWrite_.valid() && manifestWrite_.wait_for(0ms) == std::future_status::ready) {
+    manifestError_ = manifestWrite_.get();
+    if (manifestDirty_) writeManifest(false);
+  }
+  if (volumeProbe_.valid() && volumeProbe_.wait_for(0ms) == std::future_status::ready) {
+    auto [dir, warning] = volumeProbe_.get();
+    if (dir == sessionDir_) volumeWarning_ = std::move(warning);
+  }
+  if (!probe || volumeProbe_.valid()) return;
+  volumeProbe_ = std::async(std::launch::async, [dir = sessionDir_, count = request_.sources.size(),
+                                                settings = request_.writer] {
+    std::error_code ec;
+    const auto space = std::filesystem::space(dir, ec);
+    std::string warning;
+    if (ec) warning = "Cannot read free space on the record volume: " + ec.message() + ".";
+    else {
+      const auto disk = estimateDisk(space.available, count, settings);
+      warning = disk.refusal.empty() ? disk.warning
+          : "Disk nearly full. " + disk.warning + " Stop soon to finalize the files.";
+    }
+    return std::make_pair(dir, warning);
+  });
 }
 
 void IsoSession::rebind(int slot, std::uint32_t participantId) {
@@ -235,6 +290,11 @@ void IsoSession::rebind(int slot, std::uint32_t participantId) {
 }
 
 void IsoSession::writeManifest(bool final) {
+  if (!final && manifestWrite_.valid()) {
+    manifestDirty_ = true;  // coalesce rebinds, never race a temp-file replacement
+    return;
+  }
+  manifestDirty_ = false;
   Json::Array isos;
   const auto healths = health();
   for (size_t i = 0; i < healths.size(); ++i) {
@@ -305,18 +365,20 @@ void IsoSession::writeManifest(bool final) {
   };
   if (final) manifest.emplace("stoppedUtc", stoppedUtc_);
   const auto path = sessionDir_ / "manifest.json";
-  const auto temp = sessionDir_ / "manifest.json.tmp";
-  std::ofstream out(temp, std::ios::binary | std::ios::trunc);
-  out << Json(std::move(manifest)).stringify() << "\n";
-  out.close();
-  std::error_code ec;
-  if (out) std::filesystem::rename(temp, path, ec);
-  if (!out || ec) {
-    manifestError_ = "Could not write " + path.string() + (ec ? ": " + ec.message() : std::string()) + ".";
-    core::nativeLogf("[iso] %s\n", manifestError_.c_str());
-  } else {
-    manifestError_.clear();
-  }
+  auto save = [path, text = Json(std::move(manifest)).stringify()]() -> std::string {
+    const auto temp = path.parent_path() / "manifest.json.tmp";
+    std::ofstream out(temp, std::ios::binary | std::ios::trunc);
+    out << text << "\n";
+    out.close();
+    std::error_code ec;
+    if (out) std::filesystem::rename(temp, path, ec);
+    if (out && !ec) return {};
+    const auto error = "Could not write " + path.string() + (ec ? ": " + ec.message() : std::string()) + ".";
+    core::nativeLogf("[iso] %s\n", error.c_str());
+    return error;
+  };
+  if (final) manifestError_ = save();
+  else manifestWrite_ = std::async(std::launch::async, std::move(save));
 }
 
 }  // namespace corevideo::edge

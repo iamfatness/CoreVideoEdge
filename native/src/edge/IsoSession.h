@@ -16,6 +16,7 @@
 // no %TEMP% path anywhere in Edge.
 
 #include "edge/IsoSourceRecorder.h"
+#include <future>
 #ifdef EDGE_ISOLATE_LAB
 #include "IsoProcess.h"
 #endif
@@ -71,27 +72,41 @@ class IsoSession {
   ~IsoSession();
 
   // Returns an empty string on success, else the refusal the operator sees.
-  std::string start(const IsoSessionRequest& request);
+  std::string prepare(const IsoSessionRequest& request, const std::atomic<bool>& cancelled);
+  // Called only after the controller revalidates the frozen routes.
+  void begin(std::int64_t epoch100ns);
+  void cancelPrepared();
+  void setProgress(std::vector<IsoSourceHealth> snapshot);
+  [[nodiscard]] std::vector<IsoSourceHealth> progress() const;
   // Finalizes every file (in parallel) and rewrites manifest.json.
-  void stop();
+  void stop(std::int64_t stopAt = 0);
 
   [[nodiscard]] bool active() const { return active_; }
   [[nodiscard]] const std::filesystem::path& sessionDir() const { return sessionDir_; }
   [[nodiscard]] std::int64_t epoch100ns() const { return epoch100ns_; }
   [[nodiscard]] const std::string& startedUtc() const { return startedUtc_; }
   [[nodiscard]] std::vector<IsoSourceHealth> health() const;
-  [[nodiscard]] std::string diskWarning() const;  // live check, call at a low rate
+  void pollStorage(bool probe);
+  [[nodiscard]] std::string diskWarning() const {
+    return manifestError_.empty() ? volumeWarning_ : manifestError_;
+  }
   void rebind(int slot, std::uint32_t participantId);
 
  private:
   void writeManifest(bool final);
+  void updateProgress(const IsoSourceHealth& stream);
+  mutable std::mutex progressMutex_;
+  std::vector<IsoSourceHealth> progress_;
 
   IsoSessionRequest request_;
   std::filesystem::path sessionDir_;
   std::int64_t epoch100ns_ = 0;
   std::string startedUtc_;
   std::string stoppedUtc_;
-  std::string manifestError_;
+  std::string manifestError_, volumeWarning_;
+  bool manifestDirty_ = false;
+  std::future<std::string> manifestWrite_;
+  std::future<std::pair<std::filesystem::path, std::string>> volumeProbe_;
 #ifdef EDGE_ISOLATE_LAB
   using Recorder = IsoProcess;
 #else

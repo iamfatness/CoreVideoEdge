@@ -8,7 +8,7 @@
 |---|---|
 | 01 · CI and security | Hosted and local evidence below. Verify coverage and recheck all alerts after integration. |
 | 02 · Writer stalls | [Stall results and isolation prototype](WRITER-ISOLATION.md). The blocked controller still fails R1. |
-| 03 · Coordinator | Six pure lifecycle tests and a control-loss Comms test pass with the SDK build (129 native, 195 managed). Controller integration, compatibility, shutdown timings and backpressure remain open. |
+| 03 · Coordinator | Controller and desktop integrated. See local results below. Production helper and deadline tests remain open. |
 | 04 · Containment | Pending worker isolation, progress, deadline and full-cap evidence. |
 | 05 · Journal | Pending exclusive ownership, flush, interruption and offline volume tests. |
 | 06 · Recovery | Pending source preservation, decode, discovery and repeat recovery checks. |
@@ -71,3 +71,10 @@ All 29 findings on `main` at `2193395` were open at review. Each row maps the or
 | #27 | 27779, 57 | 27779 |
 | #28 | 27831, 26 | 27831 |
 | #29 | 18835, 87 | 18835 |
+
+## 03 � Responsive control and shutdown
+
+- Windows Release with the real SDK passed 129 native and 197 managed tests. Six pure lifecycle tests cover cancellation, duplicate stops, engine and parent loss, source and manifest failures, stale completions and deferred resource release. A separate Comms test clears held and latched sends while ordinary release still preserves latches.
+- The asynchronous session passed all five synthetic checks before the stdout change. Eight 1080p30 sources with three silent had 25.8 ms worst skew, 1.7 ms first-clap spread and 21 ms end spread. Recheck the integrated node after worker changes.
+- A temporary managed driver using the actual client DLL recorded one synthetic ISO with the prior SDK-free client and new node, new client and prior node, and new client and new node. The last case closed during capture. All three returned finalized status and decoded both tracks. The prior binaries were built from the working tree for `f831933`. This exercises protocol compatibility only. Live operator and accessibility checks remain open.
+- The lab cancelled opening and joined duplicate stops. A real Finalize with a delayed downstream write returned a failed stop around 30 s while state continued to answer within 1 s. An unread 10 s stdout pipe left file durations near the intended 3.5 s. A 10 s volume probe did not delay a state reply. These lab checks use the helper prototype. Production deadline qualification remains open.

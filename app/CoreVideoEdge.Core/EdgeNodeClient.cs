@@ -19,6 +19,15 @@ public sealed class EdgeNodeClient : IAsyncDisposable
     private Process? _process;
     private StreamWriter? _log;
     private int _nextId;
+    private Task? _stdout, _stderr;
+    private volatile bool _closing;
+    private readonly object _logLock = new();
+
+    private void Log(string line)
+    {
+        try { lock (_logLock) _log?.WriteLine(line); }
+        catch (IOException) { } // diagnostic volume failure must not stop draining the pipes
+    }
 
     public EdgeNodeClient(string logPath) => _logPath = logPath;
 
@@ -56,14 +65,15 @@ public sealed class EdgeNodeClient : IAsyncDisposable
         _process = Process.Start(start) ?? throw new InvalidOperationException("Could not start corevideo-edge.exe.");
         _process.StandardInput.AutoFlush = true;
         _log.WriteLine($"--- {DateTime.Now:O} started {nodeExecutable} (fake={fakeEngine}) pid {_process.Id}");
-        _ = Task.Run(() => ReadStdout(_process));
-        _ = Task.Run(() => ReadStderr(_process));
+        var process = _process;
+        _stdout = Task.Run(() => ReadStdout(process));
+        _stderr = Task.Run(() => ReadStderr(process));
     }
 
     public Task<EdgeCommandResult> SendAsync(string cmd, object? fields = null)
     {
         var process = _process;
-        if (process is null || process.HasExited)
+        if (_closing || process is null || process.HasExited)
             return Task.FromResult(new EdgeCommandResult(false, "The Edge node is not running."));
         var id = Interlocked.Increment(ref _nextId).ToString();
         var node = fields is null ? new JsonObject() : JsonSerializer.SerializeToNode(fields)!.AsObject();
@@ -82,11 +92,17 @@ public sealed class EdgeNodeClient : IAsyncDisposable
         }
         // Commands are answered within the node's loop; record-stop finalizes
         // files (bounded) and join starts the engine, so allow generous time.
-        _ = Task.Delay(TimeSpan.FromSeconds(90)).ContinueWith(_ =>
+        return AwaitReply(id, cmd, tcs.Task);
+    }
+
+    private async Task<EdgeCommandResult> AwaitReply(string id, string cmd, Task<EdgeCommandResult> task)
+    {
+        try { return await task.WaitAsync(TimeSpan.FromSeconds(90)).ConfigureAwait(false); }
+        catch (TimeoutException)
         {
-            if (_pending.TryRemove(id, out var late)) late.TrySetResult(new EdgeCommandResult(false, $"No answer from the Edge node to '{cmd}'."));
-        });
-        return tcs.Task;
+            _pending.TryRemove(id, out _);
+            return new(false, $"No answer from the Edge node to '{cmd}'. Status unknown.");
+        }
     }
 
     private void ReadStdout(Process process)
@@ -118,7 +134,7 @@ public sealed class EdgeNodeClient : IAsyncDisposable
                 }
                 catch (JsonException)
                 {
-                    _log?.WriteLine($"[app] unparseable node output: {line}");
+                    Log("[app] Unparseable node output omitted.");
                 }
             }
         }
@@ -127,7 +143,7 @@ public sealed class EdgeNodeClient : IAsyncDisposable
             foreach (var pending in _pending.Values) pending.TrySetResult(new EdgeCommandResult(false, "The Edge node exited."));
             _pending.Clear();
             var code = process.HasExited ? process.ExitCode.ToString() : "?";
-            _log?.WriteLine($"--- {DateTime.Now:O} node exited ({code})");
+            Log($"--- {DateTime.Now:O} node exited ({code})");
             Exited?.Invoke($"The Edge node exited (code {code}). See {_logPath}.");
         }
     }
@@ -135,7 +151,7 @@ public sealed class EdgeNodeClient : IAsyncDisposable
     private void ReadStderr(Process process)
     {
         string? line;
-        while ((line = process.StandardError.ReadLine()) is not null) _log?.WriteLine(line);
+        while ((line = process.StandardError.ReadLine()) is not null) Log(line);
     }
 
     private void RotateLog()
@@ -152,26 +168,53 @@ public sealed class EdgeNodeClient : IAsyncDisposable
         }
     }
 
-    public async ValueTask DisposeAsync()
+    // Invoked only by the explicit second confirmation in the shutdown dialog.
+    public bool EmergencyExit()
     {
         var process = _process;
-        _process = null;
-        if (process is not null && !process.HasExited)
+        if (!_closing || process is null) return false;
+        try
         {
-            try
-            {
-                lock (_writeLock) process.StandardInput.WriteLine("{\"cmd\":\"quit\"}");
-                process.StandardInput.Close();
-                using var cts = new CancellationTokenSource(TimeSpan.FromSeconds(20));
-                await process.WaitForExitAsync(cts.Token).ConfigureAwait(false);
-            }
-            catch (Exception)
-            {
-                if (!process.HasExited) process.Kill(entireProcessTree: true);
-            }
+            if (process.HasExited) return false;
+            process.Kill(entireProcessTree: true);
+            return true;
         }
-        process?.Dispose();
-        _log?.Dispose();
-        _log = null;
+        catch (Exception ex) when (ex is InvalidOperationException or System.ComponentModel.Win32Exception)
+        {
+            return false;
+        }
+    }
+
+    public async ValueTask DisposeAsync()
+    {
+        _closing = true;
+        var process = _process;
+        if (process is not null)
+        {
+            if (!process.HasExited)
+            {
+                // Keep both readers alive for the terminal state, even on an old
+                // node which may still be saving. Never kill on a timer.
+                await Task.Run(() =>
+                {
+                    lock (_writeLock)
+                    {
+                        try { process.StandardInput.WriteLine("{\"cmd\":\"quit\"}"); }
+                        catch (Exception ex) when (ex is IOException or InvalidOperationException) { }
+                        try { process.StandardInput.Close(); }
+                        catch (Exception ex) when (ex is IOException or InvalidOperationException) { }
+                    }
+                }).ConfigureAwait(false);
+                await process.WaitForExitAsync().ConfigureAwait(false);
+            }
+            await Task.WhenAll(_stdout ?? Task.CompletedTask, _stderr ?? Task.CompletedTask).ConfigureAwait(false);
+            _process = null;
+            process.Dispose();
+        }
+        lock (_logLock)
+        {
+            _log?.Dispose();
+            _log = null;
+        }
     }
 }

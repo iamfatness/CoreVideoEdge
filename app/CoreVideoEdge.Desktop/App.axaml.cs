@@ -58,7 +58,11 @@ public partial class App : Application
             return picked.Count > 0 ? picked[0].TryGetLocalPath() : null;
         };
 
-        client.StateChanged += state => Dispatcher.UIThread.Post(() => vm.Apply(state));
+        client.StateChanged += state => Dispatcher.UIThread.Post(() =>
+        {
+            if (window.ShuttingDown) window.ShowProgress(state);
+            else vm.Apply(state);
+        });
         client.Exited += message => Dispatcher.UIThread.Post(() => { if (!window.ShuttingDown) vm.NodeExited(message); });
         var closing = new CancellationTokenSource();
         window.Opened += async (_, _) =>
@@ -82,10 +86,12 @@ public partial class App : Application
             });
             poll.Start();
         };
+        window.EmergencyExit = client.EmergencyExit;
         window.ShutdownNode = async () =>
         {
             closing.Cancel();
             await client.DisposeAsync();
+            return client.Current;
         };
         return window;
     }
