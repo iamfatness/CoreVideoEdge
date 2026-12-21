@@ -1,5 +1,7 @@
 # CoreVideo Edge
 
+> Windows beta. Use the [published prerelease](https://github.com/iamfatness/CoreVideoEdge/releases) and verify the receiving NDI or SRT input in Pro before recording. The design spec also covers future work.
+
 **[CoreVideo Edge product page](https://corevideo.io/edge/)**
 
 A second (or Nth) Windows machine that joins the **same Zoom meeting** as
