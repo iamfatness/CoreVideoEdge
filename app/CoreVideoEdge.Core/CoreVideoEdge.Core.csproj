@@ -4,7 +4,7 @@
     <!-- Cross-platform: the operator app runs on Windows today and macOS next.
          Windows-only pieces (DPAPI, the HKCU corevideo:// registration) sit
          behind the EdgePlatform seams and are guarded at run time. -->
-    <TargetFramework>net9.0</TargetFramework>
+    <TargetFramework>net10.0</TargetFramework>
     <Nullable>enable</Nullable>
     <ImplicitUsings>enable</ImplicitUsings>
     <RootNamespace>CoreVideoEdge</RootNamespace>
@@ -15,7 +15,7 @@
 
   <ItemGroup>
     <!-- Lifted DpapiSecretProtector (credentials at rest), same package as CoreVideo Pro. -->
-    <PackageReference Include="System.Security.Cryptography.ProtectedData" Version="9.0.0" />
+    <PackageReference Include="System.Security.Cryptography.ProtectedData" Version="10.0.16" />
   </ItemGroup>
 
   <ItemGroup>

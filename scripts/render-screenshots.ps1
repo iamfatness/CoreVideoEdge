@@ -16,7 +16,7 @@
 #>
 param(
   [string]$Captures = 'out\captures',
-  [string]$Exe = 'app\CoreVideoEdge.Desktop\bin\x64\Release\net9.0\CoreVideoEdge.exe'
+  [string]$Exe = 'app\CoreVideoEdge.Desktop\bin\x64\Release\net10.0\CoreVideoEdge.exe'
 )
 $ErrorActionPreference = 'Stop'
 $repo = Split-Path -Parent $PSScriptRoot

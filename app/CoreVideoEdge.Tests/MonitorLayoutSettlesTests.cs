@@ -17,7 +17,7 @@ public sealed class MonitorLayoutSettlesTests
     [InlineData(1771, 1000)]
     [InlineData(1280, 800)]
     [InlineData(1920, 1080)]
-    public void MonitorWithEightTilesSettles(int width, int height)
+    public async Task MonitorWithEightTilesSettles(int width, int height)
     {
         var exe = Path.Combine(AppContext.BaseDirectory, "CoreVideoEdge.exe");
         var state = Path.Combine(AppContext.BaseDirectory, "Fixtures", "state-in-meeting.json");
@@ -36,7 +36,7 @@ public sealed class MonitorLayoutSettlesTests
             var stderr = process.StandardError.ReadToEndAsync();
             _ = process.StandardOutput.ReadToEndAsync();
             Assert.True(process.WaitForExit(60_000), "screenshot render hung");
-            Assert.True(process.ExitCode == 0, $"exit {process.ExitCode}: {stderr.Result}");
+            Assert.True(process.ExitCode == 0, $"exit {process.ExitCode}: {await stderr}");
         }
         finally
         {

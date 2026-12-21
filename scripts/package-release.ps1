@@ -25,6 +25,7 @@ param(
   [string]$ReleaseId,
   [string]$ZoomSdkDir = $env:ZOOM_SDK_DIR,
   [string]$VcRedist,
+  [version]$RuntimeVersion = '10.0.16',
   [switch]$SkipTests,
   [switch]$TestInstaller,
   [switch]$AllowDirty
@@ -102,10 +103,13 @@ if (-not $SkipTests) {
 
 # ---------------------------------------------------------------- app publish
 Step 'app publish (self-contained win-x64)'
+if ($RuntimeVersion.Major -ne 10 -or $RuntimeVersion.Minor -ne 0 -or $RuntimeVersion -lt [version]'10.0.16') {
+  Fail 'Use the current .NET 10.0 servicing release (10.0.16 or later).'
+}
 $publish = Join-Path $out 'publish'
 Invoke-Native {
   dotnet publish (Join-Path $repo 'app\CoreVideoEdge.Desktop\CoreVideoEdge.Desktop.csproj') -c Release -r win-x64 `
-    --self-contained true -p:Platform=x64 -o $publish --nologo -v minimal
+    --self-contained true -p:Platform=x64 "-p:RuntimeFrameworkVersion=$RuntimeVersion" -o $publish --nologo -v minimal
 } 'app publish'
 if (-not (Test-Path (Join-Path $publish 'CoreVideoEdge.exe'))) { Fail 'publish produced no CoreVideoEdge.exe' }
 if (-not (Test-Path (Join-Path $publish 'coreclr.dll'))) { Fail 'publish is not self-contained (no coreclr.dll)' }
@@ -190,6 +194,7 @@ $manifest = [ordered]@{
   commit         = $commit
   appVersion     = $appVersion
   nodeVersion    = $nodeVersion
+  dotnetRuntime  = $RuntimeVersion.ToString()
   zoomSdk        = (Split-Path (Split-Path $ZoomSdkDir -Parent) -Leaf)
   builtAt        = (Get-Date).ToUniversalTime().ToString('o')
   fileCount      = $files.Count
