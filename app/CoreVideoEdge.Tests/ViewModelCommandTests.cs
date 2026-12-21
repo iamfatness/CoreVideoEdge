@@ -161,6 +161,10 @@ public sealed class ViewModelCommandTests
             "remainingSeconds":9000,"checks":[]},
             """;
         var (vm, node, _) = Make(InMeeting.Insert(1, settings));
+        Assert.False(vm.Record.RehearseStorageCommand.CanExecute(null));
+        vm.Apply(EdgeState.Parse(InMeeting.Insert(1, settings)) with { SustainedStorage = true });
+        await vm.Record.RehearseStorageCommand.ExecuteAsync();
+        Assert.Equal("""{"cmd":"record-preflight","mode":"rehearsal","plannedMinutes":120,"reserveBytes":3221225472}""", node.Sent.Last());
         Assert.Equal("120", vm.Record.Minutes);
         Assert.Equal("3", vm.Record.ReserveGiB);
         Assert.Contains("150 usable min", vm.Record.PlanSummary);

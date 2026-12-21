@@ -130,6 +130,7 @@ public sealed record StorageReport(long? FreeBytes, long? RequiredBytes, long? R
 
 public sealed record EdgeState
 {
+    public bool SustainedStorage { get; init; }
     public StoragePlan? Plan { get; init; }
     public StorageReport? Preflight { get; init; }
     public long? RemainingSeconds { get; init; }
@@ -335,6 +336,7 @@ public sealed record EdgeState
             MediaJobs = caps.ValueKind == JsonValueKind.Object && L(caps, "mediaJobs") == 1,
             MediaJob = root.TryGetProperty("mediaJob", out var job) && job.ValueKind == JsonValueKind.Object
                 ? job.Deserialize<MediaJobState>(JsonSerializerOptions.Web) : null,
+            SustainedStorage = caps.ValueKind == JsonValueKind.Object && L(caps, "sustainedStorage") == 1,
             Plan = caps.ValueKind == JsonValueKind.Object && L(caps, "storagePlan") == 1 &&
                 root.TryGetProperty("storagePlan", out var plan) && plan.ValueKind == JsonValueKind.Object
                 ? plan.Deserialize<StoragePlan>(JsonSerializerOptions.Web) : null,

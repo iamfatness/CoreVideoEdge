@@ -132,6 +132,9 @@ node scripts\validate-edge-iso.mjs --sources 6 --seconds 30 --fps 60
 node scripts\validate-edge-iso.mjs --sources 6 --seconds 50 --silent 3   # 3 guests never speak
 node scripts\validate-edge-iso.mjs --sources 6 --seconds 30 --room-move  # breakout move mid-take and back
 node scripts\validate-edge-iso.mjs --sources 4 --seconds 15 --format 720/30 --fps 60   # record format
+node scripts\validate-edge-iso.mjs --sources 2 --seconds 30 --feeds ndi --concurrent --receiver-cycle
+node scripts\validate-edge-iso.mjs --sources 2 --seconds 60 --feeds srt --concurrent --rehearsal --minutes 15
+node scripts\validate-edge-iso.mjs --sources 2 --seconds 10 --cycles
 node scripts\validate-edge-iso.mjs --sources 3 --seconds 10 --feeds ndi  # NDI feeds, received by the probe
 node scripts\validate-edge-iso.mjs --sources 3 --seconds 10 --feeds srt  # SRT feeds, received by FFmpeg listeners (Pro's role)
 ```
@@ -253,7 +256,10 @@ free and the REC tally; failures sit in a banner under it until they clear.
    as large as the window allows). One tile per routed slot from the node's preview files
    (`docs/PROTOCOL.md` "Preview frames"): picture, measured fps and size,
    audio meter, ISO and feed health. Enter opens a larger view.
-6. **Record.** Folder, file prefix, 1080p | 720p (the frame rate is per slot, on Routing), then
+6. **Record.** Enter planned minutes and a reserve in GiB. **Check storage**
+   performs a small write. **Test drive for 30 seconds** measures sustained
+   writes. Run the generated encoder and receiver rehearsal separately.
+   Folder, file prefix, 1080p | 720p (the frame rate is per slot, on Routing), then
    **Start recording**. The table shows frames, lost, held, cadence and size per
    ISO. **Stop recording** (confirmed) finalizes every file and the manifest.
 7. **Comms.** Zoom talkback to talent from this node's own participant (the

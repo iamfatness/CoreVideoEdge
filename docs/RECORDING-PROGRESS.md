@@ -13,8 +13,8 @@
 | 05 · Journal | Local journal, reader, four crash windows and repeat scans passed. Physical disconnect drill pending. |
 | 06 · Recovery | Synthetic jobs verified locally. Physical drive removal and operator acceptance pending. |
 | 07 · Identity and Comms | Manual confirmation and synthetic checks below. Live recipient and room checks remain open. |
-| 08 · Capacity | Quick write, planned duration, reserve and growth estimates tested. Sustained rehearsal, driver changes and physical volume faults pending. |
-| 09 · Combined load | Streaming slate checks below. Concurrent receivers, resource sampling, cycling and soak remain open. |
+| 08 · Capacity | Quick write, planned duration, reserve and growth estimates tested. Timed storage and two-source generated load tested. Deployment profile, driver changes and physical volume faults pending. |
+| 09 · Combined load | Streaming slate checks below. Short concurrent tests below. Full-load and long-run gates remain open. |
 | 10 · Handoff | Pending verified copies, independent recorder drill and editorial acceptance. |
 | 11 · Distribution | Pending redaction, signing, upgrade, rollback and clean-machine verification. |
 | 12 · Release | Pending full-show profile, authorized live Zoom with Pro receivers, sign-offs and artifact verification. |
@@ -120,3 +120,19 @@ The hosted [Windows job](https://github.com/iamfatness/CoreVideoEdge/actions/run
 - [Windows](https://github.com/iamfatness/CoreVideoEdge/actions/runs/50852086028) and [CodeQL](https://github.com/iamfatness/CoreVideoEdge/actions/runs/50852079421) passed on recovery revision 05ae377. The local capacity build passed 143 native and 202 managed tests. Boundary checks cover 165,875,483,648 bytes for eight default ISOs over two hours, one byte short, invalid values, no plan, rate growth, reserve and overflow.
 - Two synthetic 70 s runs with eight 1080p30 sources and three silent participants passed. The first ran without a plan. The second used --plan-test, which rejected an oversized plan twice, invalidated a stale destination, measured aggregate growth after a full minute and flagged a deliberate early stop. Worst paired skew was 4.8 and 5.1 ms respectively. First-clap spreads were 2.3 and 7.6 ms. Both runs ended together.
 - The final local 720p30 one-source smoke passed with both --plan-test and --recover-test. The check uses a small disposable file. Sustained writes, a generated full encoder and relay rehearsal, late changes to available space, reserve-drain selection and real volume failure still require evidence. No autonomous stop was added.
+
+### Sustained storage
+
+- At f02da88 the hosted Windows job passed. GitHub analyses 2455352599, 2455345822 and 2455340480 returned zero findings. The default branch still listed 29 open alerts. No open Dependabot or secret scanning alerts or GitHub issues were returned. This does not close the main-branch gate.
+- The local Windows build passed 146 native, 204 managed and eight harness tests. The storage control is separate from recording. Set planned minutes and select Test drive for 30 seconds. A synthetic two-source check wrote 170,803,200 bytes in 30.000 s, with a 45.683 ms worst write and flush, zero missed deadlines and no remaining probe folder. That test covered this machine and drive only. Test physical disconnection and reserve behavior separately.
+- Rehearse with node scripts/validate-edge-iso.mjs --out build/qa --rehearsal --minutes 15 --seconds 60 --sources 2 --feeds srt --concurrent. Change the destination, schedule, relay, bitrate, format, source count, silent inputs and encoder policy to the exact test profile. Use --software for a separate software test. The CLI writes a private results.json and resources.jsonl beside generated media. Never attach the raw directory. Invalidate a run on any configuration, driver or binary change. No generated profile authorizes live operation.
+
+## 09 · Concurrent receivers and resource observations
+
+- With two 1080p30 sources, --seconds 30 --concurrent --receiver-cycle disconnected S1 while S2 stayed connected. S1 returned during capture and both stayed connected through stop. Separate SRT and NDI runs observed all 15 slates with 31.9 and 34.9 ms worst skew respectively. Worst camera spreads were 1.3 and 0.9 ms. The receivers were local FFmpeg listeners and NDI probes. Repeat with Pro for qualification.
+- The two-source SRT rehearsal above also measured 60 seconds of hardware encoding with two independent encrypted receivers and 12 resource samples. Peak per-process CPU was 0.938 percent of machine capacity, busiest process GPU engine 27.2 percent, largest private size 625,397,760 bytes and peak handles 730. Neither relay skipped a frame. All 30 slates were present. Worst skew was 35.1 ms and worst camera spread 0.9 ms. First-to-last changes were -0.5 and +0.2 ms. The short window does not qualify memory stability.
+- Resource sampling requires PowerShell 7 and Windows GPU Engine and LogicalDisk performance counters. Missing evidence must trigger review. Check the 10-minute medians after warmup against the release criteria, including process changes. Use --cycles for ten successive recordings on a single node without relay receivers. Retain any failure and explain it before retest.
+
+### Cycling investigation
+
+The first two-source ten-cycle run **failed** the 10 percent idle private-memory check. Private bytes rose from 3,616,768 to 4,022,272 (+11.2 percent). All ten takes released both helper processes, decoded both tracks and returned the node to 128 handles. This does not establish a leak or stability. Keep the gate open and run --cycles 30 to check the trend over a longer series without resetting the node.

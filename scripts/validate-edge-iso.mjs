@@ -17,6 +17,9 @@
 //   6. no ISO arrival was lost; frame count matches the source rate
 //   7. (fake) the synthetic clap lines up: A/V inside each ISO, and across ISOs
 
+import { monitor } from './lib/recording-resources.mjs';
+import { createHash } from 'node:crypto';
+import { startReceivers } from './lib/relay-rehearsal.mjs';
 import { audioSlates, videoSlates, compareSlates } from './lib/slate-analysis.mjs';
 import { checkRecovery } from './lib/check-recovery.mjs';
 import { spawn } from 'node:child_process';
@@ -49,12 +52,35 @@ const crashNode = fake && args['crash-node'] === 'true';
 if ((args['crash-node'] || args['fail-manifest']) && (!fake || (crashNode && failManifest)))
   throw new Error('Select one fault per fake-engine run only.');
 if (crashNode && !(seconds >= 10)) throw new Error('Use at least 10 seconds for the crash test.');
-const planTest = fake && args['plan-test'] === 'true';
+const rehearsal = args.rehearsal === 'true';
+const cycleCount = args.cycles === 'true' ? 10 : Number(args.cycles ?? 0);
+if (args.cycles && (!Number.isInteger(cycleCount) || cycleCount < 10 || cycleCount > 100))
+  throw new Error('Choose 10 to 100 cycles.');
+const cycleTest = cycleCount > 0;
+if (cycleTest && (!fake || failManifest || crashNode || roomMove || args.feeds || args['recover-test']))
+  throw new Error('Run the ten-cycle check separately on the fake engine without faults or relay tests.');
+const software = args.software === 'true';
+const minutes = Number(args.minutes ?? 0);
+const bitrate = Number(args.bitrate ?? 18);
+if ((rehearsal || software || args.bitrate) && (!fake || !Number.isInteger(bitrate) || bitrate < 4 || bitrate > 50))
+  throw new Error('Use the fake engine and an integer bitrate from 4 to 50 Mbps.');
+if (fake && (!Number.isInteger(wantSources) || wantSources < 1 || wantSources > 8 ||
+    !Number.isInteger(silent) || silent < 0 || silent > wantSources))
+  throw new Error('Choose one to eight sources and a valid number of silent participants.');
+if (rehearsal && (minutes * 60 < seconds || args.names || seconds < 60 || !Number.isSafeInteger(minutes) || minutes < 1 ||
+    (args.feeds && args.concurrent !== 'true') || roomMove || crashNode || failManifest))
+  throw new Error('Rehearsal requires --minutes N, --seconds 60 or longer, generated media and concurrent receivers for feeds.');
+const planTest = rehearsal || (fake && args['plan-test'] === 'true');
 const recoverTest = args['recover-test'] === 'true';
 if (recoverTest && !fake) throw new Error('Use recovery drills with synthetic inputs only.');
 const roomStayMs = 4000;
 const roomMoveAtMs = 6000 + Math.round(seconds * 400);  // after join; lands inside the take
 const feeds = args.feeds ? String(args.feeds) : '';  // ndi | srt: live feeds to Pro, verified by a receiver
+const concurrent = args.concurrent === 'true';
+const cycle = args['receiver-cycle'] === 'true';
+if (cycle && (!concurrent || seconds < 30)) throw new Error('Receiver cycling requires --concurrent and at least 30 seconds.');
+if (concurrent && (!fake || !feeds || roomMove || failManifest || crashNode))
+  throw new Error('Choose one synthetic concurrent relay without other faults.');
 const format = args.format ? String(args.format) : '';  // e.g. 720 or 720/30 or 1080/60
 const formatHeight = format ? Number(format.split('/')[0]) : 1080;
 const formatFps = format && format.includes('/') ? Number(format.split('/')[1]) : 0;  // fake: the first N roster guests never send audio
@@ -89,10 +115,12 @@ mkdirSync(baseDir, { recursive: true });
 const outDir = mkdtempSync(join(baseDir, 'run-'));
 console.log('Validation run:', outDir);
 const tools = {};
+let resources, storage, sampler, encoders, cycles;
 function saveReport() {
   writeFileSync(join(outDir, 'results.json'), JSON.stringify({
     schemaVersion: 1, startedUtc, endedUtc: new Date().toISOString(), engine,
-    profile: { wantSources, seconds, fps, silent, roomMove, crashNode, failManifest, feeds, formatHeight, formatFps },
+    profile: { wantSources, seconds, fps, silent, roomMove, crashNode, failManifest, feeds, concurrent, cycle, formatHeight, formatFps },
+    rehearsal, software, bitrate, minutes, storage, encoders, resources, cycles,
     tools, checks, passed: failures.length === 0,
   }, null, 2) + '\n');
 }
@@ -101,6 +129,12 @@ try {
   if (!existsSync(exe)) throw new Error('Missing node executable. Build first.');
   for (const name of ['ffprobe', 'ffmpeg']) {
     tools[name] = runTool(name, ['-version'], { encoding: 'utf8', timeout: 10000 }).stdout.split(/\r?\n/)[0];
+  }
+  if (rehearsal) {
+    tools.commit = runTool('git', ['-C', root, 'rev-parse', 'HEAD'], {encoding:'utf8'}).stdout.trim();
+    tools.dirty = Boolean(runTool('git', ['-C', root, 'status', '--porcelain'], {encoding:'utf8'}).stdout.trim());
+    tools.build = Object.fromEntries([exe, join(bin,'corevideo-edge-iso.exe'), join(bin,'corevideo-zoom-engine-fake.exe')]
+      .map(file => [file.slice(bin.length + 1),createHash('sha256').update(readFileSync(file)).digest('hex')]));
   }
   tools.node = process.version;
   tools.edge = runTool(exe, ['--version'], { encoding: 'utf8', timeout: 10000 }).stdout.trim();
@@ -176,7 +210,7 @@ function checkJournal(dir, manifest, expected) {
 }
 
 const configPath = join(outDir, 'validate-edge.json');
-writeFileSync(configPath, JSON.stringify({ displayName: 'CoreVideo Edge (validator)', filePrefix: 'validate' }, null, 2));
+writeFileSync(configPath, JSON.stringify({ displayName: 'CoreVideo Edge (validator)', filePrefix: 'validate', hardwareEncode: !software, videoBitrateMbps: bitrate }, null, 2));
 
 const env = { ...process.env };
 if (fake) {
@@ -247,6 +281,8 @@ async function main() {
   if (names.length) picks = names.map((n) => others.find((p) => p.name.toLowerCase() === n.toLowerCase())).filter(Boolean);
   else picks = others.filter((p) => p.videoOn).slice(0, wantSources);
   check(picks.length > 0 && (names.length === 0 || picks.length === names.length), `found ${picks.length} participant(s) to subscribe`);
+
+  if (rehearsal && !check(picks.length === wantSources, 'all requested synthetic participants found')) return;
 
   // Cap: subscribe everyone available up to cap+1, expect exactly cap accepted.
   const cap = state.maxSubscriptions;
@@ -333,26 +369,42 @@ async function main() {
     const rates = await Promise.all(slots.map((slot) => send('set-fps', { slot, fps: formatFps })));
     check(rates.every((r) => r.ok), `every slot set to ${formatFps ? formatFps + ' fps constant' : 'as delivered'}`);
   }
-  if (feeds) await checkFeeds(pickIds);
+  if (feeds && !concurrent) await checkFeeds(pickIds);
+  const setup = () => concurrent ? startReceivers({mode: feeds, state: () => state, send,
+    check, waitFor, sleep, listeners: listenersInUse, seconds, fps, cycle, bin, outDir, secret: srtSecret,
+    ffprobe, leaked: () => stateLeaked || diagnostics.leaked}) : null;
   const folder = await send('set-record-folder', { path: outDir });
   check(folder.ok, `record folder set to ${outDir}`);
   let plan;
+  if (rehearsal || cycleTest) sampler = monitor({node:child, outDir, here, check, state:() => state});
+  if (rehearsal) {
+    const probe = await send('record-preflight', {mode:'rehearsal', plannedMinutes:minutes, reserveBytes:3 * 2 ** 30});
+    storage = probe.preflight;
+    if (!check(probe.ok && storage?.mode === 'rehearsal' && storage.elapsedMs >= 30000 && !storage.missedDeadlines &&
+        storage.bytesWritten * 800 >= storage.bytesPerSecond * storage.elapsedMs && storage.encoderVerified === false &&
+        !readdirSync(outDir).some(n => n.startsWith('.edge-probe-')),
+        'sustained write ' + storage?.bytesWritten + ' bytes in ' + storage?.elapsedMs + ' ms, worst flush ' +
+        storage?.worstWriteUs + ' us, missed deadlines ' + storage?.missedDeadlines + (probe.error ?? ''))) return;
+  }
+  const receivers = await setup();
   if (planTest) {
-    const fields = {plannedMinutes:Math.floor(seconds / 60) + 2, reserveBytes:3 * 2 ** 30};
-    check(!(await send('record-preflight', {plannedMinutes:2.5})).ok, 'fractional plan refused');
-    const oversized = {plannedMinutes:100000, reserveBytes:2 ** 47};
-    const large = await send('record-preflight', oversized);
-    check(!large.ok && !large.preflight?.fits, 'oversized plan refused at preflight');
-    if (!check(!(await send('record-start', oversized)).ok, 'oversized plan independently refused at start')) return;
-    const initial = await send('record-preflight', fields);
-    if (!check(initial.ok && initial.preflight?.fits, 'quick storage plan fits')) return;
-    await send('set-record-folder', {path:join(outDir,'profile')});
-    const stale = await send('record-start', {...fields, configurationRevision:initial.preflight.configurationRevision});
-    if (!check(!stale.ok && /changed/i.test(stale.error), 'changed destination invalidates preflight')) return;
-    await send('set-record-folder', {path:outDir});
+    const fields = {plannedMinutes:rehearsal ? minutes : Math.floor(seconds / 60) + 2, reserveBytes:3 * 2 ** 30};
+    if (!rehearsal) {
+      check(!(await send('record-preflight', {plannedMinutes:2.5})).ok, 'fractional plan refused');
+      const oversized = {plannedMinutes:100000, reserveBytes:2 ** 47};
+      const large = await send('record-preflight', oversized);
+      check(!large.ok && !large.preflight?.fits, 'oversized plan refused at preflight');
+      if (!check(!(await send('record-start', oversized)).ok, 'oversized plan independently refused at start')) return;
+      const initial = await send('record-preflight', fields);
+      if (!check(initial.ok && initial.preflight?.fits, 'quick storage plan fits')) return;
+      await send('set-record-folder', {path:join(outDir,'profile')});
+      const stale = await send('record-start', {...fields, configurationRevision:initial.preflight.configurationRevision});
+      if (!check(!stale.ok && /changed/i.test(stale.error), 'changed destination invalidates preflight')) return;
+      await send('set-record-folder', {path:outDir});
+    }
     const checked = await send('record-preflight', fields);
     if (!check(checked.ok && checked.preflight?.reserveBytes === fields.reserveBytes &&
-        checked.preflight?.bytesPerSecond === picks.length * 2274000, 'preflight rate and reserve match the selected inputs')) return;
+        checked.preflight?.bytesPerSecond === picks.length * (bitrate * 125000 + 24000), 'preflight rate and reserve match the selected inputs')) return;
     plan = {...fields, configurationRevision:checked.preflight.configurationRevision};
   }
   const start = await send('record-start', plan);
@@ -387,7 +439,8 @@ async function main() {
   for (let t = 0; t < seconds; t += 5) {
     const deadline = takeStarted + Math.min(t + 5, seconds) * 1000;
     while (Date.now() < deadline) {
-      await sleep(Math.min(roomMove ? 100 : 5000, deadline - Date.now()));
+      await sleep(Math.min(roomMove ? 100 : receivers ? 250 : 5000, deadline - Date.now()));
+      if (receivers) await receivers.observe(seconds - (Date.now() - takeStarted) / 1000);
       await confirmFixture();
     }
     const line = (state.recording?.streams ?? []).map((s) =>
@@ -447,7 +500,12 @@ async function main() {
     s.recording.streams.every((x) => x.state === 'finalized' || x.state === 'failed'), 30000, 'every ISO finalized');
 
   const rec = state.recording;
+  if (rehearsal) resources = sampler.report(takeStarted, takeStarted + seconds * 1000, picks.length);
+  if (receivers) await receivers.finish();
   const health = rec.streams;
+  encoders = health.map(({slot, encoder, worstMs}) => ({slot, encoder, worstMs}));
+  if (rehearsal || software) check(encoders.every(e => e.encoder === (software ? 'software' : 'hardware')),
+    'all encoders match requested path, measured ' + encoders.map(e => e.encoder).join(', '));
   for (const s of health) {
     check(s.state === 'finalized' && !s.warning, `${s.name}: finalized (${s.encoder ?? 'encoder unknown'} encoder)${s.warning ? ' - ' + s.warning : ''}`);
     check(s.videoLost === 0, `${s.name}: no ISO arrival lost (lost=${s.videoLost})`);
@@ -469,6 +527,42 @@ async function main() {
     }
   }
 
+  if (cycleTest) {
+    cycles = [];
+    const ids = new Set([rec.takeId]);
+    async function sampleIdle() {
+      const after = Date.now() + 500;
+      if (!await waitFor(() => sampler.last()?.utc >= after, 12000, 'idle process sample')) return false;
+      const sample = sampler.last();
+      const node = sample.processes.find(p => p.pid === child.pid);
+      if (!check(node && !sample.processes.some(p => p.role === 'corevideo-edge-iso'),
+          'all ISO helpers exited after cycle ' + (cycles.length + 1))) return false;
+      cycles.push({privateBytes:node.privateBytes, handles:node.handles});
+      return true;
+    }
+    if (!await sampleIdle()) return;
+    for (let i = 2; i <= cycleCount; ++i) {
+      if (!check((await send('record-start', plan)).ok, 'cycle ' + i + ' begins') ||
+          !await waitFor(s => s.recording.active && !ids.has(s.recording.takeId), 5000, 'unique active take')) return;
+      const takeId = state.recording.takeId;
+      ids.add(takeId);
+      await sleep(5100);
+      if (!check((await send('record-stop', {expectedTakeId:takeId})).ok, 'cycle ' + i + ' ends') ||
+          !await waitFor(s => !s.recording.busy && !s.recording.active, 5000, 'take released')) return;
+      const ended = state.recording;
+      if (!check(ended.takeId === takeId && ended.streams.length === picks.length &&
+          ended.streams.every(s => s.state === 'finalized' && !s.warning && !s.audioLostPackets &&
+            !s.videoLost && !s.videoDropped && s.encoderBacklogPeak <= 30), 'cycle ' + i + ' media counters')) return;
+      for (const stream of ended.streams) runTool('ffmpeg',
+        ['-nostdin','-v','error','-xerror','-i',stream.path,'-map','0:v:0','-map','0:a:0','-f','null','-'],
+        {timeout:60000});
+      if (!await sampleIdle()) return;
+    }
+    for (const key of ['privateBytes','handles']) {
+      const values = cycles.map(c => c[key]);
+      check(values.at(-1) <= values[0] * 1.1, 'idle node ' + key + ' across ' + cycleCount + ' cycles ' + values.join(', '));
+    }
+  }
   await send('leave');
   await waitFor((s) => s.phase === 'idle', 15000, 'left the meeting');
   await send('quit');
@@ -486,7 +580,7 @@ async function main() {
   checkJournal(dir, manifest, failManifest ? 'incomplete' : 'closed');
   if (failManifest) await scanAfterRestart('incomplete');
   if (recoverTest) await checkRecovery(exe, env, dir, manifest.takeId, check);
-  if (planTest && !failManifest)
+  if (planTest && !failManifest && takeSeconds + 1 < plan.plannedMinutes * 60)
     check(manifest.outcome?.intendedDurationMs === plan.plannedMinutes * 60000 && manifest.outcome.warning,
       'early operator stop reports an interruption even with finalized files');
   if (failManifest) {
@@ -621,6 +715,7 @@ try {
 } catch (error) {
   check(false, `validator crashed: ${error.stack ?? error}`);
 } finally {
+  sampler?.stop();
   for (const proc of listenersInUse) proc.kill();
   control.expectExit();
   child.stdin.end();

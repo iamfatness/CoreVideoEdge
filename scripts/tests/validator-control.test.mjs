@@ -1,3 +1,4 @@
+import { growth } from '../lib/recording-resources.mjs';
 import { compareSlates } from '../lib/slate-analysis.mjs';
 import test from 'node:test';
 import assert from 'node:assert/strict';
@@ -74,4 +75,16 @@ test('slate comparison counts missing, extra and late events throughout the take
   assert.equal(compareSlates([cut], 10).missing, 2);
   assert.equal(compareSlates([cut], 10, [[4,8]]).missing, 0);
   assert.equal(compareSlates([base, {...cut, silent: true, audio: []}], 10).missing, 2);
+});
+
+test('resource review excludes warmup and catches growth and incomplete windows', () => {
+  const samples = Array.from({length:720}, (_,i) => ({utc: i * 5000, processes: [
+    {pid:10, privateBytes:i < 120 ? 9999 : 100, handles:20}]}));
+  assert.equal(growth(samples,0,3600000).status, 'pass');
+  assert.equal(growth(samples,0,600000).status, 'untested');
+  assert.equal(growth(samples.slice(240),0,3600000).status, 'review');
+  samples.forEach((s,i) => { s.processes[0].privateBytes += Math.floor(i/120); });
+  assert.equal(growth(samples,0,3600000).warnings[0].monotonic, true);
+  for (const s of samples.slice(600)) s.processes[0].handles = 23;
+  assert.equal(growth(samples,0,3600000).warnings.length, 2);
 });

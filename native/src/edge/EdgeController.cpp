@@ -414,46 +414,23 @@ void EdgeController::refreshProfile() {
 
 std::string EdgeController::cmdPreflight(const Json& c) {
   if (take_.busy() || check_.valid()) return "Wait for the current operation.";
-  if (c.getString("mode", "quick") != "quick")
-    return "Sustained rehearsal is unavailable on this node.";
+  const auto mode = c.getString("mode", "quick");
+  if (mode != "quick" && mode != "rehearsal") return "Choose quick or rehearsal.";
+  sustained_ = mode == "rehearsal";
   auto plan = readPlan(c, options_.config.plan);
   if (!plan.valid) return "Planned minutes and reserve bytes must be whole nonnegative numbers.";
+  if (sustained_ && !plan.minutes) return "Set planned minutes for rehearsal.";
   IsoSessionRequest request;
   if (auto error = prepareRequest(request, plan); !error.empty()) return error;
   if (request.folder.empty()) return "Choose a recording folder.";
   refreshProfile();
   checkRevision_ = profileRevision_;
   checkPlan_ = plan;
-  auto measure = [request = std::move(request)]() {
-    std::error_code ec;
-    const auto path = std::filesystem::absolute(request.folder, ec);
-    DiskEstimate disk;
-    if (ec || !std::filesystem::is_directory(path, ec)) {
-      disk.refusal = "Choose an existing local recording folder for the write check.";
-      return disk;
-    }
-    GUID guid{};
-    wchar_t name[40]{};
-    if (FAILED(CoCreateGuid(&guid)) || !StringFromGUID2(guid, name, 40))
-      throw std::runtime_error("probe name unavailable");
-    auto temp = path / (std::wstring(L".edge-probe-") + name);
-    auto probe = CreateFileW(temp.c_str(), GENERIC_WRITE | DELETE, 0, nullptr, CREATE_NEW,
-                             FILE_FLAG_DELETE_ON_CLOSE | FILE_FLAG_WRITE_THROUGH, nullptr);
-    if (probe == INVALID_HANDLE_VALUE) {
-      disk.refusal = "Cannot create a disposable file. Check write permissions.";
-      return disk;
-    }
-    DWORD n = 0;
-    const bool ok = WriteFile(probe, "test", 4, &n, nullptr) && n == 4 && FlushFileBuffers(probe);
-    CloseHandle(probe);
-    const auto space = std::filesystem::space(path, ec);
-    if (!ok || ec) {
-      disk.refusal = "Cannot write or check free space. Check the recording drive.";
-      return disk;
-    }
-    return estimateDisk(space.available, request.sources.size(), request.writer, request.plan);
+  cancelProbe_ = std::make_shared<std::atomic<bool>>(false);
+  auto measure = [request = std::move(request), sustained = sustained_, cancel = cancelProbe_]() {
+    return checkStorage(request.folder, request.sources.size(), request.writer, request.plan, sustained, *cancel);
   };
-  using Task = std::packaged_task<DiskEstimate()>;
+  using Task = std::packaged_task<StorageProbe()>;
   auto task = std::make_unique<Task>(std::move(measure));
   auto result = task->get_future();
   auto* work = task.release();
@@ -477,13 +454,15 @@ void EdgeController::pollPreflight() {
   refreshProfile();
   if (!check_.valid()) return;
   if (!checkAnswered_ && (take_.busy() || quit_ || checkRevision_ != profileRevision_ ||
-                         Clock::now() - checkSince_ >= 15s)) {
+                         Clock::now() - checkSince_ >= (sustained_ ? 45s : 15s))) {
+    *cancelProbe_ = true;
     reply(checkId_, "Storage check timed out or settings changed. Check the drive and retry.");
     checkAnswered_ = true;
   }
   if (check_.wait_for(0ms) != std::future_status::ready) return;
   try {
-    const auto estimate = check_.get();
+    const auto probe = check_.get();
+    const auto& estimate = probe.disk;
     if (checkAnswered_) return;
     const auto ok = estimate.refusal.empty();
     Json::Object report;
@@ -492,8 +471,20 @@ void EdgeController::pollPreflight() {
     report.emplace("plannedMinutes", static_cast<double>(checkPlan_.minutes));
     report.emplace("requestedReserveBytes", static_cast<double>(checkPlan_.reserveBytes));
     report.emplace("fits", ok);
-    const std::string evidence = !ok ? estimate.refusal : estimate.warning.empty()
-        ? "Small write and capacity check passed." : estimate.warning;
+    report.emplace("mode", probe.sustained ? "rehearsal" : "quick");
+    if (probe.sustained) {
+      report.emplace("bytesWritten", static_cast<double>(probe.written));
+      report.emplace("elapsedMs", static_cast<double>(probe.elapsedMs));
+      report.emplace("worstWriteUs", static_cast<double>(probe.worstWriteUs));
+      report.emplace("missedDeadlines", static_cast<double>(probe.missed));
+      report.emplace("encoderVerified", false);
+    }
+    std::string evidence = !ok ? estimate.refusal : estimate.warning.empty()
+        ? (probe.sustained ? "Sustained write passed." : "Small write and capacity check passed.") : estimate.warning;
+    if (probe.sustained && probe.elapsedMs) {
+      evidence += " Wrote " + std::to_string(probe.written / probe.elapsedMs) + " kB/s. Slowest write " +
+          std::to_string((probe.worstWriteUs + 999) / 1000) + " ms. Missed " + std::to_string(probe.missed) + " deadlines.";
+    }
     const std::string action = !ok ? "Check drive access or choose a larger destination."
         : checkPlan_.minutes ? "Rehearse the exact encoder and relay load before production."
                              : "Duration unchecked. Set planned minutes for a production check.";
@@ -562,6 +553,7 @@ std::string EdgeController::cmdRecordStart(const Json& command) {
     return "Could not format the recording ID.";
   if (!take_.open(takeId, slots, steadyNow100ns()))
     return "Could not reserve the requested slots.";
+  if (check_.valid() && cancelProbe_) *cancelProbe_ = true;
   if (mediaJob_) mediaJob_->cancel = true;
   recoveryCatalog_ = Json();
   if (cancelScan_) *cancelScan_ = true;
@@ -1272,7 +1264,7 @@ Json EdgeController::buildState() const {
       {"recordFolder", recordFolder_},
       {"filePrefix", filePrefix_},
   };
-  state.emplace("capabilities", Json::Object{{"recordingLifecycle", 1}, {"recoveryCatalog", 1}, {"mediaJobs", 1}, {"storagePlan", 1}, {"confirmRebind", 1}});
+  state.emplace("capabilities", Json::Object{{"recordingLifecycle", 1}, {"recoveryCatalog", 1}, {"mediaJobs", 1}, {"storagePlan", 1}, {"confirmRebind", 1}, {"sustainedStorage", 1}});
   state.emplace("rosterRevision", std::to_string(rosterRevision_));
   const auto& defaults = options_.config.plan;
   state.emplace("storagePlan", Json::Object{{"plannedMinutes", static_cast<double>(defaults.minutes)},

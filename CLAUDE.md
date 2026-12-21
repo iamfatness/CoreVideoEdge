@@ -5,6 +5,12 @@ file in the same change as any substantive work.
 
 ## Scope
 
+- Run the validator with --concurrent for independent receivers throughout
+  capture and --receiver-cycle for a separate loss and reconnect drill.
+  Use --rehearsal --minutes N --seconds 60 or longer to sample resources.
+  Keep local QA data private. Reject missing samples, encoder mismatches
+  and changed profiles. A short generated run cannot qualify a show.
+
 - Require operator confirmation after a guest discontinuity. Preserve recording
   slots, clear Comms keys and latches and require fresh audio and video bindings.
   Never use names as proof or persist SDK identity values. Run --room-move with

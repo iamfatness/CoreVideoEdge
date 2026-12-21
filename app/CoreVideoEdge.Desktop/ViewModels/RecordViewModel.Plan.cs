@@ -12,6 +12,8 @@ public sealed partial class RecordViewModel
     private bool _checking;
     public Action<long, long>? SavePlan { get; set; }
     public AsyncCommand CheckStorageCommand { get; private set; } = null!;
+    public AsyncCommand RehearseStorageCommand { get; private set; } = null!;
+    public bool SupportsSustained => SupportsPlan && S?.SustainedStorage == true;
     public bool SupportsPlan => S?.Plan is not null;
     public bool PlanLocked => Locked || _checking;
     public string Minutes
@@ -89,7 +91,7 @@ public sealed partial class RecordViewModel
         }
     }
 
-    private async Task CheckStorageAsync()
+    private async Task CheckStorageAsync(bool sustained)
     {
         if (!TryReadPlan(out var plannedMinutes, out var reserveBytes)) return;
         _checking = true;
@@ -97,7 +99,7 @@ public sealed partial class RecordViewModel
         RaiseAll();
         try
         {
-            var reply = await _main.SendAsync("record-preflight", new { mode = "quick", plannedMinutes, reserveBytes });
+            var reply = await _main.SendAsync("record-preflight", new { mode = sustained ? "rehearsal" : "quick", plannedMinutes, reserveBytes });
             if (reply.Ok) SavePlan?.Invoke(plannedMinutes, reserveBytes);
             else _planError = reply.Error ?? "Storage check failed.";
         }

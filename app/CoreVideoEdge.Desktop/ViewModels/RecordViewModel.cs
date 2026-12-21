@@ -106,8 +106,10 @@ public sealed partial class RecordViewModel : ObservableObject
     {
         _main = main;
         Recovery = new RecoveryViewModel(main);
-        CheckStorageCommand = new AsyncCommand(CheckStorageAsync, main.ReportError,
+        CheckStorageCommand = new AsyncCommand(() => CheckStorageAsync(false), main.ReportError,
             () => SupportsPlan && !PlanLocked && TryReadPlan(out _, out _));
+        RehearseStorageCommand = new AsyncCommand(() => CheckStorageAsync(true), main.ReportError,
+            () => SupportsSustained && !PlanLocked && TryReadPlan(out var minutes, out _) && minutes > 0);
         ChangeFolderCommand = new AsyncCommand(ChangeFolderAsync, main.ReportError, () => !Locked);
         OpenFolderCommand = new RelayCommand(() =>
         {
@@ -380,6 +382,7 @@ public sealed partial class RecordViewModel : ObservableObject
     {
         foreach (var n in Names) Raise(n);
         CheckStorageCommand.NotifyCanExecuteChanged();
+        RehearseStorageCommand.NotifyCanExecuteChanged();
         ChangeFolderCommand.NotifyCanExecuteChanged();
         SetHeightCommand.NotifyCanExecuteChanged();
         PrimaryCommand.NotifyCanExecuteChanged();
@@ -388,7 +391,7 @@ public sealed partial class RecordViewModel : ObservableObject
 
     private static readonly string[] Names =
     [
-        nameof(PlanSummary), nameof(SupportsPlan), nameof(PlanLocked),
+        nameof(SupportsSustained), nameof(PlanSummary), nameof(SupportsPlan), nameof(PlanLocked),
         nameof(Recording), nameof(Opening), nameof(Locked), nameof(Folder), nameof(HasFolder), nameof(FolderShort), nameof(FreeText), nameof(FreeTone),
         nameof(FolderError), nameof(FolderErrorVisible), nameof(Prefix), nameof(Height), nameof(FormatKnown),
         nameof(Is1080), nameof(Is720), nameof(FormatPending), nameof(FormatError),

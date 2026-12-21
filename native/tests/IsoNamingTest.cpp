@@ -1,6 +1,7 @@
 #include "TestHarness.h"
 
 #include "edge/IsoSession.h"
+#include "edge/StorageProbe.h"
 #include "modules/IsoFrameConform.h"
 
 using namespace corevideo::edge;
@@ -14,6 +15,23 @@ TEST(IsoNaming, IsoFileNamesUseTheRosterName) {
 TEST(IsoNaming, SessionFolderIsPrefixAndStamp) {
   EXPECT_EQ(sessionFolderName("Edge 01", "20261108-214100"), std::string("Edge-01-20261108-214100"));
   EXPECT_EQ(sessionFolderName("", "20261108-214100"), std::string("edge-20261108-214100"));
+}
+
+TEST(IsoDisk, StorageProbeRequiresAPlanAndHonorsCancellation) {
+  const auto root = std::filesystem::temp_directory_path();
+  std::atomic<bool> cancel = false;
+  auto missing = checkStorage(root, 1, {}, {}, true, cancel);
+  EXPECT_FALSE(missing.disk.refusal.empty());
+  EXPECT_EQ(missing.written, 0ull);
+  cancel = true;
+  auto stopped = checkStorage(root, 1, {}, {1}, true, cancel);
+  EXPECT_FALSE(stopped.disk.refusal.empty());
+  EXPECT_EQ(stopped.written, 0ull);
+  cancel = false;
+  auto quick = checkStorage(root, 1, {}, {}, false, cancel);
+  EXPECT_TRUE(quick.disk.refusal.empty());
+  EXPECT_FALSE(quick.sustained);
+  EXPECT_EQ(quick.written, 4ull);
 }
 
 TEST(IsoDisk, RefusesWhenTenMinutesDoNotFit) {

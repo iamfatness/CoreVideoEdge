@@ -10,6 +10,7 @@
 // placeholder (CoreVideo Pro docs/reference/honest-reporting.md).
 
 #include "edge/EdgeConfig.h"
+#include "edge/StorageProbe.h"
 #include "edge/RecoveryJob.h"
 #include "edge/EngineSupervisor.h"
 #include "edge/IsoSession.h"
@@ -80,7 +81,9 @@ class EdgeController {
   std::string cmdPreflight(const rpc::Json& command);
   void pollPreflight();
   void refreshProfile();
-  std::future<DiskEstimate> check_;
+  std::future<StorageProbe> check_;
+  std::shared_ptr<std::atomic<bool>> cancelProbe_;
+  bool sustained_ = false;
   RecordingPlan checkPlan_, takePlan_;
   std::chrono::steady_clock::time_point checkSince_{};
   std::string profileSignature_, checkId_;

@@ -51,6 +51,9 @@
             </Grid>
             <Button Classes="ghost" Content="Check storage" Command="{Binding CheckStorageCommand}"
                     IsVisible="{Binding SupportsPlan}" />
+            <Button Classes="ghost" Content="Test drive for 30 seconds" Command="{Binding RehearseStorageCommand}"
+                    ToolTip.Tip="Set planned minutes first. Writes disposable data at 125% of the selected ISO rate. Test encoders and receivers separately."
+                    ToolTip.ShowOnDisabled="True" IsVisible="{Binding SupportsSustained}" />
             <TextBlock Classes="secondary" Text="{Binding PlanSummary}" TextWrapping="Wrap" />
             <TextBlock Classes="label" Text="{Binding LockedNote}" IsVisible="{Binding Recording}" />
             <TextBlock Classes="error" Text="{Binding FormatError}" IsVisible="{Binding FormatErrorVisible}" TextWrapping="Wrap" />
