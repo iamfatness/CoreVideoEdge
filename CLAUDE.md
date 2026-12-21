@@ -5,6 +5,142 @@ file in the same change as any substantive work.
 
 ## Scope
 
+- Tie a recovery result to the accepted job, operation and selected catalog
+  entry. A refreshed catalog can reuse a take ID. Show original and copy
+  tracks separately and keep loss unknown after an interruption.
+
+- Measure journal submission through durable flush, including queue time.
+  Exercise both journal and journal-queue in the isolated lab. Keep actual
+  final ten-minute medians for shows that end between sampling windows.
+
+- A crash can leave a writer briefly in use while Windows closes its job.
+  Keep the live lock check immediate. In single-take interruption drills only
+  retry an explicit lock, never a missing, rejected or ambiguous result.
+
+- Preserve observed frame counts and endpoints on partial verification.
+  Report only fixed failure codes. Do not retain decoder output, file paths
+  or command lines in failure details. Test long files as well as short clips.
+
+- Drain the journal before sealing the manifest. A flush over two seconds
+  keeps the take pending even when every ISO finalized. Use the isolated
+  journal drill to check the manifest, terminal event and local index together.
+
+- Exercise both fixed rates during camera gaps. Keep CFR heartbeats short
+  to avoid queueing a second of repeats at once. Include encoder backlog
+  during repeats when checking the unchanged rehearsal limits. All video
+  paths must respect the writer cap, including late frames and finalization.
+  A missing encoder queue measurement cannot authorize a new submission.
+
+- Keep node stdin on the dedicated writer. A stalled pipe must leave the
+  desktop responsive and a closing client must discard queued starts. Run
+  scripts/tests/ClientShutdown only against a disposable isolated fake lab.
+
+- The miniaudio CI check compares the 29 original locations in
+  docs/RECORDING-PROGRESS.md with the candidate under one pinned CodeQL
+  query. Keep the baseline immutable. Verify alert closure on main separately.
+
+- Export only an explicit preview of SupportSnapshot. Test the archive with
+  seeded private fields. Never attach node logs, configurations or take reports.
+
+- Compare Edge and Pro marks with scripts/compare-slates.mjs and
+  docs/PAIRED-SLATES.md. Keep input and report private. Use the agreed
+  tolerances. Entered times alone do not prove a rehearsal took place.
+
+- Use backup-take for a verified byte copy of a closed session and recover-copy
+  for a remux. Keep the original manifest unchanged. Record marker acceptances
+  as queued until journaled. Keep take-report.json private. A hash match alone
+  cannot qualify a backup recorder.
+
+- ISO timeline tests must cover both legacy and producer-stamped audio.
+  Preserve the shared memory layout and first-packet anchor. Rerun the
+  constant-rate room move after changing the engine or writer clock.
+- Schedule ordinary synthetic room moves between claps. Use --room-move
+  --room-move-at-ms 15985 to stress the cut itself. Keep split pairs
+  reported as failures and compare the fake fixture log with the gap times.
+
+- Test late-space, reserve and reserve-manifest only with
+  scripts/stall-lab.mjs and --isolated. They simulate capacity readings
+  without changing a real drive. Keep physical drive tests separate.
+- A prior synthetic rehearsal can be compared with --require-rehearsal
+  followed by its private results.json on a new --rehearsal run. Use
+  the same destination root, binaries, plan and driver on a clean tree.
+
+- Run the validator with --concurrent for independent receivers throughout
+  capture and --receiver-cycle for a separate loss and reconnect drill.
+  Use --rehearsal --minutes N --seconds 60 or longer to sample resources.
+  Keep local QA data private. Reject missing samples, encoder mismatches
+  and changed profiles. A short generated run cannot qualify a show.
+
+- Keep JSON token bytes stable when optimizing status emission. Exercise
+  escapes, integer boundaries, decimal round trips and the take journal.
+- Only request heap reclamation on the drain worker after writers exit.
+  Keep memory thresholds independent of the allocator hint.
+
+- For idle memory diagnosis use --cycles 30 --heap-lab --bin build/isolated-lab/bin
+  after building the isolated fake-only lab. Compare allocated and committed
+  default heap bytes, process private bytes, threads and handles. Retest the
+  shipping build independently. Do not use the lab as release evidence.
+
+- Require operator confirmation after a guest discontinuity. Preserve recording
+  slots, clear Comms keys and latches and require fresh audio and video bindings.
+  Never use names as proof or persist SDK identity values. Run --room-move with
+  the fake engine and check every slate, color signature and guest tone.
+
+- Use RecordingCapacity for both quick preflight and the start-time recheck.
+  Report GiB for binary sizes. A small write and a positive space estimate
+  cannot qualify hardware, relays or sustained throughput. Keep stop manual.
+
+- Media tools run only from the operator's configured COREVIDEO_FFMPEG_DIR.
+  Never resolve an executable from a take directory or remux in place.
+  Exercise the synthetic validator with --recover-test and the isolated lab
+  with --copy-full. Check both tracks and preserve all original bytes.
+
+- Use the read-only recovery catalog for discovery. Never treat a lock
+  filename, a journal timestamp or a closed manifest as playback evidence.
+  Re-run the isolated synthetic interruption drills after changing ownership,
+  journaling, control shutdown or recovery. See scripts/recovery-lab.mjs.
+
+- Require the exclusive take lock, pending registration and flushed initial
+  journal before opening ISO files. The recording manifest describes file
+  closure only. Keep incomplete registrations for recovery. Test with
+  synthetic profiles isolated under the validation run directory.
+
+- Stage `corevideo-edge-iso.exe` beside the node on Windows. One supervised
+  writer owns each ISO. The in-process comparison is restricted to the stall
+  lab. Do not infer an encoder failure from file size or silent audio.
+
+- During open and drain only the operation worker owns the session internals.
+  Use the guarded transition snapshot from the controller. Copy the take key
+  into every completion. Keep legacy command replies terminal. See
+  `docs/PROTOCOL.md` for phase and control-pipe semantics. Never assume a
+  successful shutdown proves every file was saved.
+
+- Keep ordinary talkback release distinct from control loss. End transmission
+  before waiting for media on quit, leave or EOF. Test take transitions in
+  `TakeLifecycleTest.cpp` with injected monotonic times and stale events.
+
+- See `docs/WRITER-ISOLATION.md` for the fake-only writer experiment.
+  Use `scripts/build-stall-lab.ps1` in its separate build directories.
+  Measure the memory cost of all helpers together during qualification.
+  Keep the fault harness and all lab executables out of the release.
+
+- Track test evidence and unresolved release gates in
+  `docs/RECORDING-PROGRESS.md`. Run `node --test scripts/tests/validator-control.test.mjs`
+  when changing validation. Never publish run directories or real-meeting logs.
+  Test preview retirement with an active mapped reader on Windows Server as
+  well as Windows 11. A slot may be reused before the monitor polls again.
+
+- Recording reliability is proposed in
+  `docs/superpowers/specs/2026-12-21-recording-reliability-design.md`.
+  Follow `docs/superpowers/plans/2026-12-21-recording-reliability.md` for
+  dependencies and gates. Keep proposed commands out of the current API
+  reference until implemented and tested.
+
+- 2026-12-21 recording review. Build the operator with .NET 10. Keep the
+  miniaudio edits listed in `native/zoom-engine/engine/comms/PORTED.md`.
+  Read `docs/RECORDING-REVIEW.md` for the release gates, including fake-only
+  crash and manifest tests. A finalized file can still have media warnings.
+
 - 2026-11-08 (v1): Zoom sign-in + join, Sources (subscribe a subset), ISO record.
 - 2026-11-09 (owner, v2): routing (Subscribe + ISO, cap 8), Monitor with live
   previews, Engine On, breakout-room survival, record format (1080p/720p,
@@ -48,7 +184,17 @@ file in the same change as any substantive work.
   engine, enforces the subscription cap, records ISOs (Media Foundation),
   publishes Monitor previews (`PreviewPublisher`) and feeds to Pro
   (`FeedSender`: NDI via the runtime loaded at run time, SRT via an FFmpeg
-  child per slot).
+  child per slot). On Windows use an installed NDI runtime or an absolute
+  NDI_RUNTIME_DIR. SRT resolves an absolute COREVIDEO_FFMPEG_DIR or absolute
+  PATH entries and never passes the meeting environment to the child. An old
+  sender reports stopping until teardown finishes, holding the slot against
+  reuse. Each sender runs in a private Windows job with its FFmpeg child.
+  node scripts/stall-lab.mjs relay 65 --isolated --sources=2 exercises a blocked
+  sender without sending media to the network. The optional srtSoftware setting affects only FFmpeg relay encoding.
+  Test with --srt-software separately from ISO software fallback.
+  The synthetic CFR slate spans one output period plus one input picture.
+  Analyze its leading edge. Keep synthetic cadence and timing evidence in results.json.
+  Combined rehearsal fails on any additional sender skips during recording.
 - `corevideo-edge-ndi-probe.exe`: receives a named NDI source like Pro's NDI
   input does; used by the validator.
 - `corevideo-zoom-engine.exe` / `-fake.exe` (`native/zoom-engine/`): Pro's
@@ -191,7 +337,13 @@ On the dev box `scripts\build.ps1` fails on vcvars stderr; build from a
 `.cmd` that calls `vcvars64.bat >nul 2>nul`, then `cmake -G Ninja` +
 `cmake --build`.
 
-Betas: `scripts\package-release.ps1 -TestInstaller` (README "Windows beta").
+Use `scripts\package-release.ps1` for an unsigned local trial (README "Windows beta").
+Install only on disposable Windows. The hosted drill uses SDK-free fixtures.
+A self-signed test beta requires explicit opt-in and a clean, qualified commit.
+Run scripts/tests/qualification.ps1 to exercise both signing and publication
+checks without credentials. Keep actual evidence outside the checkout.
+See docs/TEST-BETA.md for the private evidence format. The release audit checks
+all 29 fixed alerts on main and exact remote bytes. Never upload a build tree.
 Run it from PowerShell, not Git Bash (Bash drops `ProgramFiles(x86)`, so
 vswhere/NSIS discovery fails). It works around the vcvars-stderr failure
 above itself. `corevideo://` is shared with CoreVideo Pro (HKCU, registered at
@@ -199,7 +351,11 @@ sign-in by whichever app signed in last): Edge belongs on its own machine, and
 the uninstaller removes the key only while it points at the Edge install.
 
 Ninja single-config: `build\bin\*.exe` is always the build you just made. The
-app renders screens without a window:
+persistent strip owns the REC tally and switches to FINALIZING during stop.
+Use the smallest supported window to check the whole strip while changing tabs.
+Run the isolated recovery lab with --backup-preempt to hold copy readback
+while a new synthetic take starts. The lab needs COREVIDEO_FFMPEG_DIR.
+The app renders screens without a window:
 `CoreVideoEdge.exe --screenshot <state.json> <screen> <out.png> [--preview-dir <dir>]`
 (state lines and preview copies from `scripts/capture-ui-fixtures.mjs`; all of
 `docs/screenshots` from `scripts/render-screenshots.ps1`). Look at every

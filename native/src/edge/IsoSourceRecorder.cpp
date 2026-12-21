@@ -1,4 +1,8 @@
+#include "edge/Utf8Path.h"
 #include "edge/IsoSourceRecorder.h"
+#ifdef EDGE_STALL_LAB
+#include "Stall.h"
+#endif
 
 #include "core/BoundedAsyncLog.h"
 #include "edge/IsoAudioTimeline.h"
@@ -8,6 +12,7 @@
 #include "modules/ZoomEngineClient.h"
 
 #include "engine-ipc.h"
+#include "audio-arrival.h"
 #include "iso-video-ring.h"
 
 #include <mfapi.h>
@@ -47,7 +52,7 @@ IsoSourceRecorder::~IsoSourceRecorder() {
 
 bool IsoSourceRecorder::start(const IsoSourceConfig& config, std::string& error) {
   config_ = config;
-  participantId_.store(config.participantId);
+  binding_.store(bindingKey(config.participantId, config.generation));
   {
     std::lock_guard<std::mutex> lock(healthMutex_);
     health_ = {};
@@ -55,7 +60,7 @@ bool IsoSourceRecorder::start(const IsoSourceConfig& config, std::string& error)
     health_.slot = config.slot;
     health_.displayName = config.displayName;
     health_.participantId = config.participantId;
-    health_.path = config.path.string();
+    health_.path = utf8Path(config.path);
     health_.state = "opening";
   }
   stopRequested_ = false;
@@ -83,8 +88,8 @@ void IsoSourceRecorder::stop(std::int64_t stop100ns) {
   if (thread_.joinable()) thread_.join();
 }
 
-void IsoSourceRecorder::setParticipant(std::uint32_t participantId) {
-  participantId_.store(participantId);
+void IsoSourceRecorder::setParticipant(std::uint32_t participantId, std::uint32_t generation) {
+  binding_.store(bindingKey(participantId, generation));
   std::lock_guard<std::mutex> lock(healthMutex_);
   health_.participantId = participantId;
 }
@@ -104,7 +109,18 @@ void IsoSourceRecorder::run() {
   ComMfScope scope;
   IsoMp4Writer writer;
   std::string error;
-  bool opened = scope.com && scope.mf && writer.open(config_.path, config_.writer, error);
+#ifdef EDGE_STALL_LAB
+  lab::block("open", config_.slot);
+#endif
+  bool opened = scope.com && scope.mf;
+#ifdef EDGE_STALL_LAB
+  if (config_.slot == 2 && lab::selected("hardware")) {
+    opened = false;
+    if (lab::injected) *lab::injected = 1;
+    error = "test hardware refusal";
+  }
+#endif
+  if (opened) opened = writer.open(config_.path, config_.writer, error);
   if (!scope.com || !scope.mf) error = "Media Foundation is not available on this machine";
   if (!opened && config_.writer.hardwareEncode && scope.mf) {
     // A GPU with no free encoder session (consumer cards cap them) or no H.264
@@ -140,8 +156,11 @@ void IsoSourceRecorder::run() {
   while (!begun_.load() && !stopRequested_.load()) std::this_thread::sleep_for(std::chrono::milliseconds(1));
   const std::int64_t epoch = begun_.load() ? epoch100ns_.load() : steadyNow100ns();
 
-  const auto videoName = config_.shmPrefix + config_.slotUuid + "-iso";
-  const auto audioName = config_.shmPrefix + config_.slotUuid + "_audio";
+  const auto currentBinding = [&] {
+    return config_.sharedBinding ? config_.sharedBinding->load() : binding_.load();
+  };
+  std::uint64_t bound = 0;
+  std::string videoName, audioName, uuid;
   ShmRegion videoRing, audioRing;
   std::uint32_t videoNext = 0;
   std::uint64_t audioNext = 0;
@@ -155,10 +174,11 @@ void IsoSourceRecorder::run() {
   std::vector<modules::ZoomEnginePcmAudioChunk> chunks;
   bool failed = false;
   std::int64_t lastVideo100ns = 0, lastAudio100ns = 0, lastVideoQueued100ns = 0;
-  constexpr std::int64_t kHeldRepeat100ns = 10'000'000;  // 1 s
+  const auto heldInterval = config_.writer.holdInterval100ns();
   std::int64_t realAudio = 0, silenceAudio = 0, lostVideo = 0, lostAudio = 0;
   std::uint32_t lastW = 0, lastH = 0;
   bool warnedFormat = false;
+  std::int64_t maxRead = 0, maxConform = 0, maxVideoWrite = 0, maxAudioWrite = 0;
 
   // Per-5 s diagnostics (live 2026-11-09: ~6 frames/s lost on 5 of 6 ISOs,
   // cause unknown). Where the recorder thread's time goes, and whether loss is
@@ -172,7 +192,7 @@ void IsoSourceRecorder::run() {
     const auto now = steadyNow100ns();
     if (lastDrainEnd) stats.worstGap100ns = std::max(stats.worstGap100ns, now - lastDrainEnd);
     // ---- video: every arrival since the last poll -------------------------
-    if (videoRing.ptr) {
+    if (videoRing.ptr && bound == currentBinding()) {
       const auto& header = *static_cast<const zoom_iso::Header*>(videoRing.ptr);
       // The engine re-creates a target's ring when a slot is re-bound to a
       // rejoined guest (same name, same section, counter back to zero).
@@ -182,12 +202,15 @@ void IsoSourceRecorder::run() {
       modules::ZoomIsoRingReadEvidence evidence;
       const auto readStart = steadyNow100ns();
       lostVideo += static_cast<std::int64_t>(modules::readZoomEngineIsoVideoRing(
-          videoRing.ptr, videoRing.size, config_.isoRingEpoch, videoNext, config_.slotUuid,
-          participantId_.load(), false, arrivals, &evidence));
-      stats.read100ns += steadyNow100ns() - readStart;
+          videoRing.ptr, videoRing.size, config_.isoRingEpoch, videoNext, uuid,
+          static_cast<std::uint32_t>(bound), false, arrivals, &evidence));
+      const auto readTime = steadyNow100ns() - readStart;
+      stats.read100ns += readTime;
+      maxRead = std::max(maxRead, readTime);
       stats.overwritten += static_cast<std::int64_t>(evidence.overwritten);
       stats.arrivals += static_cast<std::int64_t>(arrivals.size());
       for (auto& arrival : arrivals) {
+        if (bound != currentBinding()) break;
         const auto pts = arrival.captured100ns - epoch;
         if (pts < 0) continue;  // captured before the take started
         const auto& frame = arrival.frame;
@@ -202,8 +225,15 @@ void IsoSourceRecorder::run() {
                     config_.writer.width, config_.writer.height, nv12);
         const auto writeStart = steadyNow100ns();
         stats.conform100ns += writeStart - conformStart;
+        maxConform = std::max(maxConform, writeStart - conformStart);
+#ifdef EDGE_STALL_LAB
+        if (pts >= 20'000'000) lab::block("video", config_.slot);
+#endif
+        if (bound != currentBinding()) break;
         const bool wrote = writer.writeVideo(nv12.data(), pts, error);
-        stats.write100ns += steadyNow100ns() - writeStart;
+        const auto writeTime = steadyNow100ns() - writeStart;
+        stats.write100ns += writeTime;
+        maxVideoWrite = std::max(maxVideoWrite, writeTime);
         if (!wrote) {
           failed = true;
           setWarning("ISO writer stopped writing video: " + error);
@@ -211,11 +241,12 @@ void IsoSourceRecorder::run() {
       }
     }
     // ---- audio: isolated stem, placed on the shared epoch -----------------
-    if (audioRing.ptr) {
+    if (audioRing.ptr && bound == currentBinding()) {
       chunks.clear();
       lostAudio += static_cast<std::int64_t>(
           modules::readZoomEnginePcmAudioRing(audioRing.ptr, audioRing.size, audioNext, chunks));
       std::int64_t frames = 0;
+      std::uint16_t stamp = 0;
       stereo.clear();
       for (const auto& chunk : chunks) {
         if (chunk.sampleRate != config_.writer.audioSampleRate || chunk.channels < 1 || chunk.channels > 2) {
@@ -234,20 +265,29 @@ void IsoSourceRecorder::run() {
           stereo.push_back(r);
         }
         frames += n;
+        stamp = chunk.arrivalStamp;
       }
-      if (frames > 0) {
+      if (frames > 0 && bound == currentBinding()) {
         lastAudio100ns = now;
-        const auto placement = timeline.place(now - epoch, frames);
+        // A long video write or a late poll must not shift this stem.
+        // Old engines leave the stamp zero. Keep their read-time fallback.
+        const auto arrival = edge_audio::recentEnd100ns(stamp, steadyNow100ns());
+        const auto placement = timeline.place(arrival.value_or(now) - epoch, frames, arrival.has_value());
+        const auto audioStart = steadyNow100ns();
         if (!failed && placement.silenceFrames > 0 && !writer.writeSilence(placement.silenceFrames, error)) {
           failed = true;
           setWarning("ISO writer stopped writing audio: " + error);
         }
+#ifdef EDGE_STALL_LAB
+        if (now - epoch >= 20'000'000) lab::block("audio", config_.slot);
+#endif
         if (!failed && !writer.writeAudio(stereo.data(), frames, error)) {
           failed = true;
           setWarning("ISO writer stopped writing audio: " + error);
         }
         silenceAudio += placement.silenceFrames;
         realAudio += frames;
+        maxAudioWrite = std::max(maxAudioWrite, steadyNow100ns() - audioStart);
       }
     }
     // ---- keep both tracks moving (the muxer holds one while the other waits)
@@ -260,9 +300,8 @@ void IsoSourceRecorder::run() {
         }
         silenceAudio += silence;
       }
-      // Camera stalled (off, frozen, or never started): repeat the held frame
-      // once a second so the video track advances.
-      if (!failed && now - std::max(lastVideoQueued100ns, epoch) > kHeldRepeat100ns) {
+      // Avoid sending a whole second of grid samples on the next arrival.
+      if (!failed && now - std::max(lastVideoQueued100ns, epoch) >= heldInterval) {
         if (!writer.repeatHeldVideo(now - epoch, error)) {
           failed = true;
           setWarning("ISO writer stopped writing video: " + error);
@@ -272,6 +311,8 @@ void IsoSourceRecorder::run() {
     }
     const auto end = steadyNow100ns();
     stats.worstDrain100ns = std::max(stats.worstDrain100ns, end - now);
+    if (config_.progress) *config_.progress = end;
+    const auto gap = stats.worstGap100ns;
     lastDrainEnd = end;
     if (end - windowStart >= 50'000'000) {
       const auto ms = [](std::int64_t t) { return static_cast<double>(t) / 10'000.0; };
@@ -288,6 +329,12 @@ void IsoSourceRecorder::run() {
       windowStart = end;
     }
     std::lock_guard<std::mutex> lock(healthMutex_);
+    health_.worstDrain100ns = std::max(health_.worstDrain100ns, end - now);
+    health_.worstGap100ns = std::max(health_.worstGap100ns, gap);
+    health_.worstRead100ns = maxRead;
+    health_.worstConform100ns = maxConform;
+    health_.worstVideoWrite100ns = maxVideoWrite;
+    health_.worstAudioWrite100ns = maxAudioWrite;
     health_.videoFrames = writer.videoFrames();
     health_.prerollFrames = writer.prerollFrames();
     health_.heldRepeats = writer.heldRepeats();
@@ -310,7 +357,21 @@ void IsoSourceRecorder::run() {
     // The engine creates a ring on the first frame/packet after it is armed.
     // The video ring holds only 4 frames, so look for it on every poll until
     // it exists (OpenFileMapping on a missing name is a cheap kernel miss).
-    if (!videoRing.ptr || !audioRing.ptr) {
+    const auto next = currentBinding();
+    if (next != bound) {
+      shm_region_destroy(videoRing);
+      shm_region_destroy(audioRing);
+      videoNext = 0;
+      audioNext = 0;
+      audioSkipBacklog = true;
+      arrivals.clear();
+      chunks.clear();
+      bound = next;
+      uuid = mediaUuid(config_.slotUuid, static_cast<std::uint32_t>(bound >> 32));
+      videoName = config_.shmPrefix + uuid + "-iso";
+      audioName = config_.shmPrefix + uuid + "_audio";
+    }
+    if (static_cast<std::uint32_t>(bound) && (!videoRing.ptr || !audioRing.ptr)) {
       if (!videoRing.ptr) shm_region_open_read(videoRing, videoName, zoom_iso::bytes);
       if (!audioRing.ptr && shm_region_open_read(audioRing, audioName, audio_ring_region_size())) {
         if (audioSkipBacklog) {
@@ -329,8 +390,16 @@ void IsoSourceRecorder::run() {
     if (health_.state != "failed") health_.state = "finalizing";
   }
   const auto stopPts = stopAt100ns_.load() - epoch;
+  const auto finalizeStart = steadyNow100ns();
   std::string finalizeError;
+#ifdef EDGE_STALL_LAB
+  lab::block("finalize", config_.slot);
+#endif
   const bool finalized = writer.finalize(stopPts > 0 ? stopPts : 0, finalizeError);
+#ifdef EDGE_STALL_LAB
+  core::nativeLogf("[lab] closed slot=%d ok=%d drain=%lld gap=%lld\n", config_.slot, finalized,
+                   health().worstDrain100ns, health().worstGap100ns);
+#endif
   shm_region_destroy(videoRing);
   shm_region_destroy(audioRing);
   std::lock_guard<std::mutex> lock(healthMutex_);
@@ -342,6 +411,7 @@ void IsoSourceRecorder::run() {
     health_.cadenceRepeats = writer.cadenceRepeats();
     health_.cadenceSkipped = writer.cadenceSkipped();
   health_.silenceSamples = writer.audioSamplesWritten() - realAudio;
+  health_.finalize100ns = steadyNow100ns() - finalizeStart;
   health_.bytes = writer.bytesOnDisk();
   if (!finalized) {
     health_.state = "failed";

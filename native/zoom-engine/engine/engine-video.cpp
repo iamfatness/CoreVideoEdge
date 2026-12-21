@@ -571,6 +571,14 @@ void EngineVideo::subscribe(uint32_t participant_id,
         std::to_string(m_source_participants.size()) + "}");
 }
 
+bool EngineVideo::bound(const std::string &uuid, uint32_t participant_id) const
+{
+    std::lock_guard<std::mutex> lock(m_mtx);
+    const auto it = m_source_participants.find(uuid);
+    return m_raw_media_active && it != m_source_participants.end() &&
+           it->second.participant_id == participant_id && m_subs.count(participant_id) != 0;
+}
+
 void EngineVideo::set_raw_media_active(bool active)
 {
     std::lock_guard<std::mutex> lock(m_mtx);

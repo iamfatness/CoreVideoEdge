@@ -18,6 +18,7 @@
 #include "edge/FeedTargets.h"
 
 #include <memory>
+#include <filesystem>
 
 namespace corevideo::edge {
 
@@ -25,6 +26,6 @@ namespace corevideo::edge {
 std::unique_ptr<FeedSink> makeSrtFeedSink(const SrtSettings& settings, int slot, int fps = 30);
 
 // Locates ffmpeg: COREVIDEO_FFMPEG_DIR, then PATH. Empty when not found.
-std::string findFfmpeg();
+std::filesystem::path findFfmpeg();
 
 }  // namespace corevideo::edge

@@ -17,6 +17,7 @@ public sealed class IsoRowViewModel : ObservableObject
     public string Lost { get; private set; } = "";
     public bool LostNonZero { get; private set; }
     public string Held { get; private set; } = "";
+    public string MediaDetail { get; private set; } = "";
     public string Cadence { get; private set; } = "";
     public double? AudioDb { get; private set; }
     public bool MeterVisible => AudioDb is not null;
@@ -38,7 +39,10 @@ public sealed class IsoRowViewModel : ObservableObject
         TagTone = Tone.Accent;
         Failed = false;
         Warning = sub.Present ? null : "Left the meeting. Start is refused while an ISO guest is away.";
-        AccessibleName = $"{SlotTag}, {Name}, ISO armed";
+        var received = p is { Receiving: true, ReceivedWidth: > 0, ReceivedHeight: > 0 }
+            ? $"{p.ReceivedWidth}×{p.ReceivedHeight}" : "unavailable";
+        MediaDetail = $"Requested {sub.Resolution}p · Receiving {received} · Encoder unchecked";
+        AccessibleName = $"{SlotTag}, {Name}, ISO armed, {MediaDetail}";
         RaiseAll();
     }
 
@@ -56,10 +60,13 @@ public sealed class IsoRowViewModel : ObservableObject
         Held = s.HeldRepeats is long held && held > 0 ? $"held {Format.Count(held)}, source stalled" : s.HeldRepeats is not null ? "0" : "";
         Cadence = s.CadenceRepeats is long rep && s.CadenceSkipped is long skip ? $"+{Format.Count(rep)} / −{Format.Count(skip)}" : "";
         AudioDb = s.State is "recording" or "opening" ? p?.AudioDb : null;
-        Size = s.Bytes is long b ? Format.Bytes(b) : "";
+        Size = s.Bytes is long b ? Format.Bytes(b)
+            : s.ProbeFailed ? "Unknown" : s.ObservedBytes is long live ? $"{Format.Bytes(live)} observed" : "";
         (Tag, TagTone) = s.State switch
         {
             "opening" => ("OPENING", Tone.Warn),
+            "recording" when s.WriterHeartbeatMs >= 5000 => ("WRITER STALLED", Tone.Warn),
+            "recording" when s.MsSinceVideo > 3000 => ("INPUT STALLED", Tone.Warn),
             "recording" => ("REC", Tone.Rec),
             "finalizing" => ("FINALIZING", Tone.Warn),
             "finalized" => ("SAVED", Tone.Live),
@@ -67,8 +74,13 @@ public sealed class IsoRowViewModel : ObservableObject
             _ => (s.State.ToUpperInvariant(), Tone.Neutral),
         };
         Failed = s.State == "failed";
+        var input = s.Width is > 0 && s.Height is > 0 ? $"{s.Width}×{s.Height}" : "unknown";
+        var backlog = s.EncoderBacklogPeak is long peak ? $" · Peak queue {peak}" : "";
+        var audio = s.AudioLostPackets > 0 ? $" · Lost audio packets {s.AudioLostPackets}" : "";
+        var silence = s.SilenceSamples > 0 ? $" · Inserted silence {s.SilenceSamples / 48000d:F1} s" : "";
+        MediaDetail = $"Last input {input} · Encoder {s.Encoder ?? "unknown"}{backlog}{audio}{silence}";
         Warning = s.Warning;
-        AccessibleName = $"{SlotTag}, {Name}, {Tag.ToLowerInvariant()}, {Frames} frames, lost {Lost}" + (HasWarning ? $", {Warning}" : "");
+        AccessibleName = $"{SlotTag}, {Name}, {Tag.ToLowerInvariant()}, {Frames} frames, lost {Lost}, {MediaDetail}" + (HasWarning ? $", {Warning}" : "");
         RaiseAll();
     }
 
@@ -77,7 +89,7 @@ public sealed class IsoRowViewModel : ObservableObject
         foreach (var n in new[]
                  {
                      nameof(Name), nameof(FileName), nameof(FilePath), nameof(Duration), nameof(Frames), nameof(Lost),
-                     nameof(LostNonZero), nameof(Held), nameof(Cadence), nameof(AudioDb), nameof(MeterVisible), nameof(Size),
+                     nameof(LostNonZero), nameof(Held), nameof(MediaDetail), nameof(Cadence), nameof(AudioDb), nameof(MeterVisible), nameof(Size),
                      nameof(Tag), nameof(TagTone), nameof(Failed), nameof(Warning), nameof(HasWarning), nameof(AccessibleName),
                  })
             Raise(n);
@@ -85,7 +97,7 @@ public sealed class IsoRowViewModel : ObservableObject
 }
 
 // Record: folder, format, start/stop and the per-ISO table. Brief section 4.4.
-public sealed class RecordViewModel : ObservableObject
+public sealed partial class RecordViewModel : ObservableObject
 {
     private readonly MainViewModel _main;
     private string _prefix = "";
@@ -96,11 +108,18 @@ public sealed class RecordViewModel : ObservableObject
     private bool _starting;
     private bool _stopping;
     private bool _confirmStop;
+    private string? _confirmTakeId;
     private int _startingCount;
 
     public RecordViewModel(MainViewModel main)
     {
         _main = main;
+        Recovery = new RecoveryViewModel(main);
+        MarkCommand = new AsyncCommand(MarkAsync, main.ReportError, () => CanMark && !string.IsNullOrWhiteSpace(MarkerLabel));
+        CheckStorageCommand = new AsyncCommand(() => CheckStorageAsync(false), main.ReportError,
+            () => SupportsPlan && !PlanLocked && TryReadPlan(out _, out _));
+        RehearseStorageCommand = new AsyncCommand(() => CheckStorageAsync(true), main.ReportError,
+            () => SupportsSustained && !PlanLocked && TryReadPlan(out var minutes, out _) && minutes > 0);
         ChangeFolderCommand = new AsyncCommand(ChangeFolderAsync, main.ReportError, () => !Locked);
         OpenFolderCommand = new RelayCommand(() =>
         {
@@ -114,6 +133,7 @@ public sealed class RecordViewModel : ObservableObject
         SavePrefixCommand = new AsyncCommand(SavePrefixAsync, main.ReportError, () => !Locked);
     }
 
+    public RecoveryViewModel Recovery { get; }
     public AsyncCommand ChangeFolderCommand { get; }
     public ICommand OpenFolderCommand { get; }
     public AsyncCommand SetHeightCommand { get; }
@@ -126,9 +146,32 @@ public sealed class RecordViewModel : ObservableObject
     // Persists folder/prefix to edge.json; set by the app (null in tests/screenshots).
     public Action<string?, string?>? SaveSettings { get; set; }
 
+    public AsyncCommand MarkCommand { get; }
+    private string _markerLabel = "", _markerStatus = "";
+    private string? _markerTake;
+    public string MarkerLabel
+    {
+        get => _markerLabel;
+        set { if (Set(ref _markerLabel, value)) MarkCommand.NotifyCanExecuteChanged(); }
+    }
+    public string MarkerStatus { get => _markerStatus; private set => Set(ref _markerStatus, value); }
+    public bool CanMark => S is { Markers: true, RecordingPhase: "recording", TakeId.Length: > 0, Recording: true } && !_main.IsLost;
+    private async Task MarkAsync()
+    {
+        if (!CanMark) return;
+        var label = MarkerLabel;
+        var takeId = S!.TakeId;
+        var result = await _main.SendAsync("mark-take", new { takeId, label });
+        if (takeId != S?.TakeId) return;
+        MarkerStatus = result.Ok && result.ElapsedMs is long ms
+            ? $"Marker queued at {ms / 1000.0:F3} s" : result.Error ?? "Marker unconfirmed.";
+        if (result.Ok && label == MarkerLabel) MarkerLabel = "";
+    }
+
     private EdgeState? S => _main.State;
     public bool Recording => S?.Recording == true;
-    public bool Locked => Recording || _starting || _stopping;
+    public bool Opening => S?.RecordingPhase == "opening" && !_stopping;
+    public bool Locked => S?.RecordingBusy == true || _starting || _stopping;
 
     // ------------------------------------------------------------ folder
 
@@ -140,12 +183,12 @@ public sealed class RecordViewModel : ObservableObject
         get
         {
             if (!HasFolder || _main.FreeBytes is not long free) return "";
-            var vol = _main.Shell.VolumeName(Folder);
+            var vol = _main.SampleVolume;
             return $"{Format.Bytes(free)} free{(vol is null ? "" : $" on {vol}")}";
         }
     }
     public Tone FreeTone => _main.DiskTone;
-    public string? FolderError => _folderError ?? (HasFolder && !Directory.Exists(Folder) && !Recording
+    public string? FolderError => _folderError ?? (HasFolder && _main.FolderExists == false && !Locked
         ? "This folder does not exist. The node creates it at start, or choose another folder." : null);
     public bool FolderErrorVisible => FolderError is not null;
 
@@ -210,7 +253,10 @@ public sealed class RecordViewModel : ObservableObject
             var s = S;
             if (s is null) return "The Edge node is not running.";
             if (s.Recording) return null;
+            if (SupportsPlan && !TryReadPlan(out _, out _)) return "Correct the recording plan.";
+            if (_checking) return "Checking storage.";
             if (!s.InMeeting) return "Join a meeting first.";
+            if (s.MovingRooms) return "Wait for the room move to finish.";
             if (s.EngineOn == false) return "Engine is off. Turn it on in Connect.";
             if (s.RawMediaActive != true) return "Zoom raw media is not active yet. The host has to allow this node to record.";
             if (ArmedCount == 0) return "No ISO sources armed. Arm participants in the ISO band on Routing.";
@@ -220,16 +266,18 @@ public sealed class RecordViewModel : ObservableObject
         }
     }
 
-    public bool PrimaryEnabled => !_starting && !_stopping && (Recording || StartBlockedReason is null);
+    public bool PrimaryEnabled => !Busy && !_main.IsLost && (Recording || (!Locked && StartBlockedReason is null));
     public bool ConfirmStopVisible => _confirmStop && Recording;
-    public bool Busy => _starting || _stopping;
+    public bool Busy => _starting || _stopping || S?.RecordingPhase is "opening" or "stopping";
 
     public string PrimaryText
     {
         get
         {
-            if (_starting) return $"Starting {Format.Plural(_startingCount, "ISO file", "ISO files")}…";
-            if (_stopping)
+            if (_main.IsLost && Locked) return "Recording status unknown";
+            if (Opening) return "Opening ISO files…";
+            if (_starting && S?.RecordingPhase != "stopping") return $"Starting {Format.Plural(_startingCount, "ISO file", "ISO files")}…";
+            if (_stopping || S?.RecordingPhase == "stopping")
             {
                 var total = S?.Streams.Count ?? 0;
                 var closed = S?.Streams.Count(x => x.State is "finalized" or "failed") ?? 0;
@@ -242,13 +290,15 @@ public sealed class RecordViewModel : ObservableObject
     public string? ActionError => _actionError ?? (Recording ? null : StartBlockedReason);
     public bool ActionErrorIsFailure => _actionError is not null;
     public bool ActionErrorVisible => ActionError is not null;
-    public string? RecordingWarning => S?.RecordingWarning;
+    public string? RecordingWarning => S is { RecordingWarnings.Count: > 0 } state
+        ? string.Join("\n", state.RecordingWarnings.Distinct()) : S?.RecordingWarning;
     public bool RecordingWarningVisible => !string.IsNullOrEmpty(RecordingWarning);
 
     private Task PrimaryAsync()
     {
         if (Recording)
         {
+            _confirmTakeId = S?.TakeId;
             _confirmStop = true;  // stopping closes every file: confirm inline
             RaiseAll();
             return Task.CompletedTask;
@@ -264,7 +314,21 @@ public sealed class RecordViewModel : ObservableObject
         RaiseAll();
         try
         {
-            var result = await _main.SendAsync("record-start");
+            object? fields = null;
+            long plannedMinutes = 0, reserveBytes = 0;
+            if (SupportsPlan)
+            {
+                if (!TryReadPlan(out plannedMinutes, out reserveBytes))
+                {
+                    _actionError = "Correct the recording plan.";
+                    return;
+                }
+                fields = CurrentCheck(plannedMinutes, reserveBytes) is { } report
+                    ? new { plannedMinutes, reserveBytes, configurationRevision = report.ConfigurationRevision }
+                    : new { plannedMinutes, reserveBytes };
+            }
+            var result = await _main.SendAsync("record-start", fields);
+            if (result.Ok && fields is not null) SavePlan?.Invoke(plannedMinutes, reserveBytes);
             if (!result.Ok) _actionError = result.Error;
         }
         finally
@@ -276,13 +340,14 @@ public sealed class RecordViewModel : ObservableObject
 
     public async Task StopAsync()
     {
+        var expectedTakeId = _confirmStop ? _confirmTakeId : S?.TakeId;
         _confirmStop = false;
         _actionError = null;
         _stopping = true;
         RaiseAll();
         try
         {
-            var result = await _main.SendAsync("record-stop");
+            var result = await _main.SendAsync("record-stop", expectedTakeId is null ? null : new { expectedTakeId });
             if (!result.Ok) _actionError = result.Error;
         }
         finally
@@ -300,9 +365,16 @@ public sealed class RecordViewModel : ObservableObject
 
     public void Apply(EdgeState s)
     {
+        if (_markerTake != s.TakeId)
+        {
+            _markerTake = s.TakeId;
+            MarkerLabel = MarkerStatus = "";
+        }
+        ApplyPlan(s);
+        Recovery.Apply(s);
         if (_pendingFormat is { } pf && s.RecordFormat is { } rf && rf.Height == pf) _pendingFormat = null;
         if (!_prefixEditing) _prefix = s.FilePrefix;
-        if (!s.Recording) _confirmStop = false;
+        if (!s.Recording || s.TakeId != _confirmTakeId) _confirmStop = false;
 
         // Live or last-take streams win; otherwise the armed list for the next take.
         var wanted = new List<(int Slot, Action<IsoRowViewModel> Apply)>();
@@ -314,7 +386,7 @@ public sealed class RecordViewModel : ObservableObject
                 wanted.Add((st.Slot, r => r.ApplyStream(st, p)));
             }
         }
-        if (!s.Recording && s.Streams.Count == 0)
+        if (!s.RecordingBusy && s.Streams.Count == 0)
         {
             foreach (var sub in s.Subscriptions.Where(x => x.Iso).OrderBy(x => x.Slot))
             {
@@ -346,6 +418,10 @@ public sealed class RecordViewModel : ObservableObject
     private void RaiseAll()
     {
         foreach (var n in Names) Raise(n);
+        Raise(nameof(CanMark));
+        MarkCommand.NotifyCanExecuteChanged();
+        CheckStorageCommand.NotifyCanExecuteChanged();
+        RehearseStorageCommand.NotifyCanExecuteChanged();
         ChangeFolderCommand.NotifyCanExecuteChanged();
         SetHeightCommand.NotifyCanExecuteChanged();
         PrimaryCommand.NotifyCanExecuteChanged();
@@ -354,7 +430,8 @@ public sealed class RecordViewModel : ObservableObject
 
     private static readonly string[] Names =
     [
-        nameof(Recording), nameof(Locked), nameof(Folder), nameof(HasFolder), nameof(FolderShort), nameof(FreeText), nameof(FreeTone),
+        nameof(SupportsSustained), nameof(PlanSummary), nameof(SupportsPlan), nameof(PlanLocked),
+        nameof(Recording), nameof(Opening), nameof(Locked), nameof(Folder), nameof(HasFolder), nameof(FolderShort), nameof(FreeText), nameof(FreeTone),
         nameof(FolderError), nameof(FolderErrorVisible), nameof(Prefix), nameof(Height), nameof(FormatKnown),
         nameof(Is1080), nameof(Is720), nameof(FormatPending), nameof(FormatError),
         nameof(FormatErrorVisible), nameof(LockedNote), nameof(ArmedCount), nameof(StartBlockedReason), nameof(PrimaryEnabled),

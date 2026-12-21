@@ -10,8 +10,11 @@
 // placeholder (CoreVideo Pro docs/reference/honest-reporting.md).
 
 #include "edge/EdgeConfig.h"
+#include "edge/StorageProbe.h"
+#include "edge/RecoveryJob.h"
 #include "edge/EngineSupervisor.h"
 #include "edge/IsoSession.h"
+#include "edge/TakeLifecycle.h"
 #include "edge/FeedSender.h"
 #include "edge/PreviewPublisher.h"
 #include "edge/SubscriptionPolicy.h"
@@ -41,7 +44,7 @@ struct EdgeOptions {
 
 class EdgeController {
  public:
-  using Output = std::function<void(const std::string& line)>;
+  using Output = std::function<void(std::string line, bool replaceable)>;
 
   EdgeController(EdgeOptions options, Output output);
   ~EdgeController();
@@ -73,8 +76,50 @@ class EdgeController {
   std::string cmdIso(const rpc::Json& c);
   std::string cmdSetResolution(const rpc::Json& c);
   std::string cmdSetFps(const rpc::Json& c);
-  std::string cmdRecordStart();
-  std::string cmdRecordStop();
+  std::string prepareRequest(IsoSessionRequest& request, RecordingPlan plan);
+  std::string cmdRecordStart(const rpc::Json& command);
+  std::string cmdPreflight(const rpc::Json& command);
+  void pollPreflight();
+  void refreshProfile();
+  std::future<StorageProbe> check_;
+  std::shared_ptr<std::atomic<bool>> cancelProbe_;
+  bool sustained_ = false;
+  RecordingPlan checkPlan_, takePlan_;
+  std::chrono::steady_clock::time_point checkSince_{};
+  std::string profileSignature_, checkId_;
+  bool checkAnswered_ = false;
+  std::uint64_t profileRevision_ = 0, feedRevision_ = 0, checkRevision_ = 0;
+  rpc::Json preflightResult_;
+  void pollTake();
+  std::string startScan(const std::string& id, const std::string& root);
+  void pollScan();
+  std::string startMediaJob(const rpc::Json& command);
+  std::uint64_t mediaSequence_ = 0;
+  rpc::Json recoveryCatalog_;
+  std::shared_ptr<RecoveryJob> mediaJob_;
+  bool mediaRunning_ = false;
+  std::shared_ptr<std::atomic<bool>> cancelScan_;
+  std::future<rpc::Json> scan_;
+  std::string scanRequest_;
+  std::chrono::steady_clock::time_point scanSince_{};
+  bool scanAnswered_ = false;
+  bool routesStillReady() const;
+  std::string sourceKey(int slot) const;
+  void interruptRoutes();
+  std::string cmdConfirm(const rpc::Json& command);
+  void pollConfirmation(const modules::ZoomEngineEvent* ack = nullptr);
+  struct Confirmation {
+    std::string commandId, takeId, uuid;
+    int slot;
+    std::uint32_t candidate;
+    std::uint64_t revision;
+    std::chrono::steady_clock::time_point at;
+  };
+  std::optional<Confirmation> confirm_;
+  std::uint32_t generation_ = 0;
+  std::uint64_t rosterRevision_ = 0;
+  std::map<int, std::uint32_t> generations_;
+  std::map<int, std::chrono::steady_clock::time_point> holdStart_;
   std::string cmdEngine(const rpc::Json& c);
   std::string cmdRecordFormat(const rpc::Json& c);
   std::string cmdSetFeeds(const rpc::Json& c);
@@ -82,12 +127,13 @@ class EdgeController {
   void resubscribeAll();
 
   void fail(const std::string& message);
+  void endTransmission();
   void stopEngine();
   void applyActions(const std::vector<SubscriptionAction>& actions);
   void sendSubscribe(int slot, std::uint32_t participantId);
   void sendUnsubscribe(int slot);
   void sendIsoDemand(int slot, std::uint32_t epoch);
-  void stopTake(const std::string& reason);
+  void stopTake(const std::string& reason, StopCause cause = StopCause::EngineLost);
   std::vector<RosterEntry> rosterEntries() const;
   bool slotIsRecording(int slot) const;
 
@@ -139,7 +185,22 @@ class EdgeController {
   std::string recordFolder_;
   std::string filePrefix_;
 
+  enum class Work { Open, Cancel, Drain };
+  struct Completion {
+    TakeKey key;
+    Work work;
+    std::string error;
+  };
   IsoSession session_;
+  TakeLifecycle take_;
+  std::atomic<bool> cancelOpen_{false};
+  std::future<Completion> operation_;
+  std::vector<IsoSourceRequest> armedSources_;
+  std::string startedUtc_;
+  std::vector<std::string> startIds_;
+  StopCause shutdownCause_ = StopCause::Quit;
+  std::int64_t transitionSince_ = 0;
+  std::vector<std::string> stopIds_;
   PreviewPublisher preview_;
   FeedSender feeds_;
   std::uint32_t isoRingEpoch_ = 0;

@@ -176,6 +176,66 @@ public sealed class SlotHeaderViewModel : ObservableObject
     public string AccessibleName => $"{(Kind == CellKind.Subscribe ? "Slot" : "ISO")} {Slot}";
 }
 
+public sealed record ReturningCandidate(uint Id, string Name)
+{
+    public override string ToString() => $"#{Id} · {Name}";
+}
+
+public sealed class HeldSlotViewModel : ObservableObject
+{
+    private readonly MainViewModel _main;
+    private ReturningCandidate? _candidate;
+    private string _gap = "";
+    private readonly string? _revision, _take;
+    private readonly bool _enabled;
+    public int Slot { get; }
+    public string Previous { get; }
+    public string Gap { get => _gap; private set => Set(ref _gap, value); }
+    public IReadOnlyList<ReturningCandidate> Choices { get; }
+    public ReturningCandidate? Candidate
+    {
+        get => _candidate;
+        set { if (Set(ref _candidate, value)) ConfirmCommand.NotifyCanExecuteChanged(); }
+    }
+    public AsyncCommand ConfirmCommand { get; }
+    public ICommand CancelCommand { get; }
+    public bool CanFree { get; }
+    public bool ShowConfirmation => !string.IsNullOrEmpty(_revision);
+    private static bool Enabled(EdgeState s) => s.InMeeting && !s.MovingRooms && s.RawMediaActive == true &&
+        (s.Recording ? !string.IsNullOrEmpty(s.TakeId) : !s.RecordingBusy);
+    public HeldSlotViewModel(MainViewModel main, EdgeState state, EdgeSubscription route)
+    {
+        _main = main;
+        Slot = route.Slot;
+        Previous = $"S{Slot} · {route.Name}";
+        CanFree = !state.RecordingBusy || !route.Iso;
+        _take = state.Recording ? state.TakeId : "";
+        _revision = route.ConfirmationRequired ? state.RosterRevision : null;
+        _enabled = Enabled(state);
+        Choices = _enabled && ShowConfirmation ? state.Participants?
+            .Where(p => !p.Self && p.Slot is null && p.Id > 0)
+            .Select(p => new ReturningCandidate(p.Id, p.Name)).ToList() ?? [] : [];
+        ConfirmCommand = new AsyncCommand(ConfirmAsync, main.ReportError, () => _enabled && Candidate is not null &&
+            Choices.Contains(Candidate) && main.Routing.HeldSlots.Contains(this));
+        CancelCommand = new RelayCommand(() => Candidate = null);
+        RefreshGap(route);
+    }
+    internal bool Matches(EdgeState s, EdgeSubscription route) =>
+        Slot == route.Slot && Previous == $"S{Slot} · {route.Name}" &&
+        _revision == (route.ConfirmationRequired ? s.RosterRevision : null) &&
+        _take == (s.Recording ? s.TakeId : "") && _enabled == Enabled(s) &&
+        CanFree == (!s.RecordingBusy || !route.Iso);
+    internal void RefreshGap(EdgeSubscription route) => Gap = route.GapMs is long ms
+        ? $"Held {ms / 1000}s · {route.GapReason}" : "Slot held";
+    private async Task ConfirmAsync()
+    {
+        var result = await _main.SendAsync("confirm-rebind", new { takeId = _take, slot = Slot,
+            rosterRevision = _revision, candidateId = Candidate!.Id });
+        Candidate = null;
+        if (!result.Ok) _main.ReportError(result.Error ?? "Guest confirmation failed. Check Routing.");
+    }
+}
+
 // Routing: a crosspoint grid. Rows = participants, Subscribe band S1..Sn and
 // ISO band I1..In. A cell never shows "routed" before the node confirms it.
 public sealed class RoutingViewModel : ObservableObject
@@ -356,6 +416,7 @@ public sealed class RoutingViewModel : ObservableObject
     public bool Recording => S?.Recording == true;
 
     public IReadOnlyList<EdgeSubscription> Departed => S?.Subscriptions.Where(x => !x.Present).ToList() ?? [];
+    public ObservableCollection<HeldSlotViewModel> HeldSlots { get; } = new();
     public bool HasDeparted => Departed.Count > 0;
     public string DepartedText => HasDeparted
         ? "Left the meeting, slot held for their return: " + string.Join(", ", Departed.Select(d => $"{d.Name} (S{d.Slot})"))
@@ -364,6 +425,13 @@ public sealed class RoutingViewModel : ObservableObject
     public void Apply(EdgeState s)
     {
         Feeds.Apply(s);
+        var held = s.Subscriptions.Where(x => !x.Present).OrderBy(x => x.Slot).ToList();
+        if (held.Count != HeldSlots.Count || held.Where((x, i) => !HeldSlots[i].Matches(s, x)).Any())
+        {
+            HeldSlots.Clear();
+            foreach (var route in held) HeldSlots.Add(new HeldSlotViewModel(_main, s, route));
+        }
+        else for (int i = 0; i < held.Count; ++i) HeldSlots[i].RefreshGap(held[i]);
         var now = _main.Clock.Now;
         if (s.InMeeting && s.Participants is null) _rosterWaitSince ??= now;
         else _rosterWaitSince = null;

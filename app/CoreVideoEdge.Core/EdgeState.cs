@@ -27,7 +27,8 @@ public sealed record EdgeParticipant(
 // until the engine reported it. Delivered size is on the participant.
 public sealed record EdgeSubscription(int Slot, uint ParticipantId, string Name, bool Present, bool Iso, bool FromConfig,
     int Resolution = 1080, int? ZoomGranted = null, int? ZoomRefused = null, int? ZoomRefusedCode = null, bool ZoomFailed = false,
-    int Fps = 0);
+    int Fps = 0, bool ConfirmationRequired = false, string? GapReason = null, long? GapMs = null,
+    long? BindingGeneration = null);
 
 public sealed record EdgeIsoStream(
     int Index,
@@ -52,7 +53,11 @@ public sealed record EdgeIsoStream(
     long? CadenceRepeats = null,     // v2: constant-rate formats only
     long? CadenceSkipped = null,     // v2
     long? MsSinceAudio = null,
-    long? Bytes = null);             // present once the file is finalized
+    long? Bytes = null,             // present once the file is finalized
+    long? WriterHeartbeatMs = null,
+    long? ObservedBytes = null,
+    long? MsSinceGrowth = null,
+    bool ProbeFailed = false);
 
 public sealed record EdgeRecordFormat(int Width, int Height, int Fps);
 
@@ -67,7 +72,9 @@ public sealed record EdgeFeedSlot(
     double? AudioSeconds,
     int? Receivers,         // NDI: connected receivers, measured by the sender
     bool? Connected,        // SRT: Pro's listener reached
-    string? Error);
+    string? Error,
+    string? Encoder = null,
+    long? DiscardedAudioFrames = null);
 
 public sealed record EdgeFeeds(
     string Mode,            // off | ndi | srt
@@ -75,7 +82,8 @@ public sealed record EdgeFeeds(
     int? SrtBasePort,
     int? SrtLatencyMs,
     bool? SrtEncrypted,
-    IReadOnlyList<EdgeFeedSlot> Slots);
+    IReadOnlyList<EdgeFeedSlot> Slots,
+    bool? SrtSoftware = null);
 
 // Comms: Zoom talkback from this node's own participant (docs/PROTOCOL.md
 // "Comms state"). Absent until the engine has reported comms at all.
@@ -104,8 +112,40 @@ public sealed record EdgeComms(
     long SendErrors,
     IReadOnlyList<string> Log);
 
+public sealed record DecodedTrack(bool Decoded, long? EndpointUs, long Frames, JsonElement Format, string? Failure = null)
+{
+    public string Kind => Format.ValueKind == JsonValueKind.Object && Format.TryGetProperty("codec_type", out var kind)
+        && kind.ValueKind == JsonValueKind.String ? kind.GetString() ?? "track" : "track";
+}
+
+public sealed record DecodeSummary(string Status, DecodedTrack[] Tracks);
+public sealed record MediaJobFile(string File, string Status, DecodeSummary? Source, DecodeSummary? Copy);
+public sealed record MediaJobState(string JobId, string TakeId, string Operation, string Status, string Message,
+    string? File, string? Destination, MediaJobFile[] Files)
+{
+    public bool Running => Status is "queued" or "decoding" or "remuxing" or "checking-copy" or "copying";
+}
+
+public sealed record StoragePlan(long PlannedMinutes, long ReserveBytes, bool Valid, string ConfigurationRevision);
+public sealed record StorageCheck(string Name, string Severity, string Evidence, string Action);
+public sealed record StorageReport(long? FreeBytes, long? RequiredBytes, long? ReserveBytes, long? RemainingSeconds,
+    long RequestedReserveBytes, long PlannedMinutes, bool Fits, string ConfigurationRevision, StorageCheck[] Checks);
+
 public sealed record EdgeState
 {
+    public bool Markers { get; init; }
+    public bool Backup { get; init; }
+    public bool SustainedStorage { get; init; }
+    public StoragePlan? Plan { get; init; }
+    public StorageReport? Preflight { get; init; }
+    public long? RemainingSeconds { get; init; }
+    public long? ReserveBytes { get; init; }
+    public long? ObservedBytesPerSecond { get; init; }
+    public IReadOnlyList<string> RecordingWarnings { get; init; } = [];
+    public bool MediaJobs { get; init; }
+    public MediaJobState? MediaJob { get; init; }
+    public string? RosterRevision { get; init; }
+    public bool RecoveryCatalog { get; init; }
     public long Seq { get; init; }
     public string Version { get; init; } = "";
     public string EngineKind { get; init; } = "";
@@ -133,6 +173,10 @@ public sealed record EdgeState
     public IReadOnlyList<EdgeParticipant>? Participants { get; init; }  // null: roster not known
     public IReadOnlyList<EdgeSubscription> Subscriptions { get; init; } = [];
     public bool Recording { get; init; }
+    public string? TakeId { get; init; }
+    public string? RecordingPhase { get; init; }
+    public bool RecordingBusy => Recording || RecordingPhase is "opening" or "stopping" || ResourcesBusy;
+    public bool ResourcesBusy { get; init; }
     public string? RecordingStartedUtc { get; init; }
     public long? RecordingElapsedMs { get; init; }
     public string? SessionDir { get; init; }
@@ -196,7 +240,8 @@ public sealed record EdgeState
                 Zoom(s) is { } z2 ? (int?)LN(z2, "refused") : null,
                 Zoom(s) is { } z3 ? (int?)LN(z3, "refusedCode") : null,
                 Zoom(s) is { } z4 && B(z4, "failed"),
-                (int)(LN(s, "fps") ?? 0))).ToList()
+                (int)(LN(s, "fps") ?? 0), B(s, "confirmationRequired"), SN(s, "gapReason"), LN(s, "gapMs"),
+                LN(s, "bindingGeneration"))).ToList()
             : new List<EdgeSubscription>();
 
         bool recording = false;
@@ -219,7 +264,8 @@ public sealed record EdgeState
                     LN(x, "msSinceVideo"), SN(x, "warning"),
                     LN(x, "participantId") is long pid ? (uint)pid : null,
                     LN(x, "videoDropped"), LN(x, "heldRepeats"), LN(x, "encoderBacklogPeak"),
-                    LN(x, "cadenceRepeats"), LN(x, "cadenceSkipped"), LN(x, "msSinceAudio"), LN(x, "bytes"))).ToList();
+                    LN(x, "cadenceRepeats"), LN(x, "cadenceSkipped"), LN(x, "msSinceAudio"), LN(x, "bytes"),
+                    LN(x, "writerHeartbeatMs"), LN(x, "observedBytes"), LN(x, "msSinceGrowth"), B(x, "probeFailed"))).ToList();
             }
         }
 
@@ -244,10 +290,11 @@ public sealed record EdgeState
             var slots = fd.TryGetProperty("slots", out var fs) && fs.ValueKind == JsonValueKind.Array
                 ? fs.EnumerateArray().Select(x => new EdgeFeedSlot(
                     (int)L(x, "slot"), S(x, "target"), S(x, "state"), L(x, "framesSent"), L(x, "framesSkipped"),
-                    DN(x, "audioSeconds"), (int?)LN(x, "receivers"), BN(x, "connected"), SN(x, "error"))).ToList()
+                    DN(x, "audioSeconds"), (int?)LN(x, "receivers"), BN(x, "connected"), SN(x, "error"),
+                    SN(x, "encoder"), LN(x, "discardedAudioFrames"))).ToList()
                 : new List<EdgeFeedSlot>();
             feeds = new EdgeFeeds(S(fd, "mode", "off"), SN(fd, "srtHost"), (int?)LN(fd, "srtBasePort"),
-                (int?)LN(fd, "srtLatencyMs"), BN(fd, "srtEncrypted"), slots);
+                (int?)LN(fd, "srtLatencyMs"), BN(fd, "srtEncrypted"), slots, BN(fd, "srtSoftware"));
         }
 
         EdgeComms? comms = null;
@@ -288,6 +335,25 @@ public sealed record EdgeState
 
         return new EdgeState
         {
+            RecoveryCatalog = root.TryGetProperty("capabilities", out var caps) &&
+                caps.ValueKind == JsonValueKind.Object && L(caps, "recoveryCatalog") == 1,
+            RosterRevision = caps.ValueKind == JsonValueKind.Object && L(caps, "confirmRebind") == 1
+                ? SN(root, "rosterRevision") : null,
+            MediaJobs = caps.ValueKind == JsonValueKind.Object && L(caps, "mediaJobs") == 1,
+            MediaJob = root.TryGetProperty("mediaJob", out var job) && job.ValueKind == JsonValueKind.Object
+                ? job.Deserialize<MediaJobState>(JsonSerializerOptions.Web) : null,
+            Markers = caps.ValueKind == JsonValueKind.Object && L(caps, "markers") == 1,
+            Backup = caps.ValueKind == JsonValueKind.Object && L(caps, "backup") == 1,
+            SustainedStorage = caps.ValueKind == JsonValueKind.Object && L(caps, "sustainedStorage") == 1,
+            Plan = caps.ValueKind == JsonValueKind.Object && L(caps, "storagePlan") == 1 &&
+                root.TryGetProperty("storagePlan", out var plan) && plan.ValueKind == JsonValueKind.Object
+                ? plan.Deserialize<StoragePlan>(JsonSerializerOptions.Web) : null,
+            Preflight = root.TryGetProperty("preflight", out var report) && report.ValueKind == JsonValueKind.Object
+                ? report.Deserialize<StorageReport>(JsonSerializerOptions.Web) : null,
+            RemainingSeconds = rec.ValueKind == JsonValueKind.Object ? LN(rec, "remainingSeconds") : null,
+            ReserveBytes = rec.ValueKind == JsonValueKind.Object ? LN(rec, "reserveBytes") : null,
+            ObservedBytesPerSecond = rec.ValueKind == JsonValueKind.Object ? LN(rec, "observedBytesPerSecond") : null,
+            RecordingWarnings = rec.ValueKind == JsonValueKind.Object ? Strings(rec, "warnings") : [],
             Seq = L(root, "seq"),
             Version = S(root, "version"),
             EngineKind = S(root, "engineKind"),
@@ -315,6 +381,9 @@ public sealed record EdgeState
             Participants = participants,
             Subscriptions = subscriptions,
             Recording = recording,
+            RecordingPhase = rec.ValueKind == JsonValueKind.Object ? SN(rec, "phase") : null,
+            ResourcesBusy = rec.ValueKind == JsonValueKind.Object && B(rec, "busy"),
+            TakeId = rec.ValueKind == JsonValueKind.Object ? SN(rec, "takeId") : null,
             RecordingStartedUtc = startedUtc,
             RecordingElapsedMs = elapsed,
             SessionDir = sessionDir,

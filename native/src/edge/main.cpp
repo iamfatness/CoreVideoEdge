@@ -11,6 +11,7 @@
 
 #include "core/BoundedAsyncLog.h"
 #include "edge/EdgeConfig.h"
+#include "edge/ControlPipe.h"
 #include "edge/EdgeController.h"
 
 #include <windows.h>
@@ -29,35 +30,36 @@ std::filesystem::path exeDir() {
   return std::filesystem::path(std::wstring(buffer, n)).parent_path();
 }
 
-void writeStdout(const std::string& line) {
-  static std::mutex mutex;
-  std::lock_guard<std::mutex> lock(mutex);
-  const std::string out = line + "\n";
-  DWORD written = 0;
-  WriteFile(GetStdHandle(STD_OUTPUT_HANDLE), out.data(), static_cast<DWORD>(out.size()), &written, nullptr);
-}
-
 void usage() {
   std::cerr << "usage: corevideo-edge [--config <edge.json>] [--engine <path> | --fake] [--version]\n";
 }
 
 }  // namespace
 
-int main(int argc, char** argv) {
+int wmain(int argc, wchar_t** argv) {
   using namespace corevideo::edge;
+  if (argc == 3 && std::wstring_view(argv[1]) == L"--relay-worker") {
+    wchar_t* end = nullptr;
+    const auto channel = std::wcstoull(argv[2], &end, 10);
+    if (!channel || *end) return 2;
+    return FeedSender::runChild(channel);
+  }
   EdgeOptions options;
   const auto dir = exeDir();
-  options.enginePath = (dir / "corevideo-zoom-engine.exe").string();
+  options.enginePath = utf8Path(dir / "corevideo-zoom-engine.exe");
   for (int i = 1; i < argc; ++i) {
-    const std::string arg = argv[i];
-    if (arg == "--config" && i + 1 < argc) {
-      options.configPath = argv[++i];
-    } else if (arg == "--engine" && i + 1 < argc) {
-      options.enginePath = argv[++i];
-    } else if (arg == "--fake") {
+    const std::wstring arg = argv[i];
+    if (arg == L"--config" && i + 1 < argc) {
+      options.configPath = utf8Path(argv[++i]);
+    } else if (arg == L"--engine" && i + 1 < argc) {
+#ifdef EDGE_STALL_LAB
+      return 2;
+#endif
+      options.enginePath = utf8Path(argv[++i]);
+    } else if (arg == L"--fake") {
       options.fakeEngine = true;
-      options.enginePath = (dir / "corevideo-zoom-engine-fake.exe").string();
-    } else if (arg == "--version") {
+      options.enginePath = utf8Path(dir / "corevideo-zoom-engine-fake.exe");
+    } else if (arg == L"--version") {
       std::cout << "corevideo-edge " << EDGE_VERSION << "\n";
       return 0;
     } else {
@@ -65,6 +67,9 @@ int main(int argc, char** argv) {
       return 2;
     }
   }
+#ifdef EDGE_STALL_LAB
+  if (!options.fakeEngine) return 2;
+#endif
   if (!options.configPath.empty()) {
     options.config = loadEdgeConfig(options.configPath, options.configErrors);
   } else {
@@ -73,15 +78,13 @@ int main(int argc, char** argv) {
   for (const auto& error : options.configErrors) corevideo::core::nativeLogf("[config] %s\n", error.c_str());
   corevideo::core::nativeLogf("[edge] corevideo-edge %s engine=%s\n", EDGE_VERSION, options.enginePath.c_str());
 
-  EdgeController controller(std::move(options), writeStdout);
-  std::thread input([&controller] {
-    std::string line;
-    while (std::getline(std::cin, line)) {
-      if (!line.empty() && line.back() == '\r') line.pop_back();
-      if (!line.empty()) controller.postCommand(std::move(line));
-    }
-    controller.postEndOfInput();
+  ControlPipe pipe;
+  EdgeController controller(std::move(options), [&pipe](std::string line, bool state) {
+    pipe.post(std::move(line), state);
   });
-  input.detach();  // blocked in a read on a pipe the parent owns; exiting closes it
-  return controller.run();
+  pipe.start([&controller](std::string line) { controller.postCommand(std::move(line)); },
+             [&controller] { controller.postEndOfInput(); });
+  const int result = controller.run();
+  pipe.close();
+  return result;
 }

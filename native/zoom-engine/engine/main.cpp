@@ -672,6 +672,7 @@ private:
         info.user_id = u->GetUserID();
         info.display_name = zchar_to_utf8(u->GetUserName());
         info.persistent_id = zchar_to_utf8(u->GetPersistentId());
+        if (info.persistent_id == "0") info.persistent_id.clear();
         info.has_video = u->IsVideoOn();
         info.is_talking = u->IsTalking();
         info.is_muted = u->IsAudioMuted();
@@ -1672,8 +1673,11 @@ int main(int argc, char **argv)
             const bool audience_audio =
                 line.find(R"("audience_audio":true)") != std::string::npos;
             if (is_valid_source_uuid(uuid)) {
-                EngineAudio::instance().init(e2p, uuid, pid,
-                                             isolate_audio, audience_audio);
+                const bool mapped = EngineAudio::instance().init(e2p, uuid, pid,
+                                                                  isolate_audio, audience_audio);
+                if (mapped && isolate_audio && pid && uuid.rfind("edge-s", 0) == 0 && video_engine.bound(uuid, pid))
+                    EngineIpc::write(R"({"cmd":"debug","stage":"binding_ready","source_uuid":")" +
+                        uuid + R"(","participant_id":)" + std::to_string(pid) + "}");
             }
 
         } else if (ipc_command_is(line, "iso_video")) {

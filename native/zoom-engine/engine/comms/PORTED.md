@@ -16,9 +16,15 @@ hand-diverge.
 | `envelope.{h,cpp}`, `limiter.{h,cpp}`, `frame_ring.{h,cpp}` | `src/audio/` |
 | `frame_accumulator.{h,cpp}`, `sample_ring.h`, `tx_pacer.{h,cpp}` | `src/audio/` |
 | `signal_gate.{h,cpp}`, `miniaudio_impl.cpp` | `src/audio/` |
-| `../../third_party/miniaudio/miniaudio.h` (v0.11.21, public domain / MIT-0) | `third_party/miniaudio/` |
 
 ## Edited
+
+- `../../third_party/miniaudio/miniaudio.h` (v0.11.21, public domain / MIT-0).
+  Edge CodeQL alerts #1–29 concern multiplication before widening. Preserve
+  wide frame, byte and sample arithmetic, ring bounds before narrowing, the
+  frame count passed to the smoothing copy and the WAV limit before multiplication.
+  On refresh run `MiniaudioTest.cpp` through the native suite, build the
+  real mic chain and recheck CodeQL including the optional backends.
 
 - `engine.{h,cpp}` (`src/audio/`): the echo canceller is compiled out unless
   `ZC_WITH_AEC` is defined (speexdsp and `aec.*` are not ported this slice).

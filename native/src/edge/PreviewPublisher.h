@@ -44,6 +44,38 @@ struct PreviewMeasure {
   int audioPeakDbX100 = 0;    // valid when hasAudio
 };
 
+// A sequence delta spans two successful reads. A poll during a write cannot
+// close the interval or the next window will count frames from this one.
+struct PreviewRate {
+  std::int64_t startMs = -1;
+  std::int64_t lastMs = -1;
+  std::uint64_t frames = 0;
+  int fpsX100 = -1;
+
+  int observe(std::int64_t nowMs, std::uint32_t delivered) {
+    if (delivered == 0) {
+      if (lastMs >= 0 && nowMs - lastMs >= 1000) {
+        startMs = -1;
+        fpsX100 = 0;
+      }
+      return fpsX100;
+    }
+    lastMs = nowMs;
+    if (startMs < 0) {
+      startMs = nowMs;
+      frames = 0;
+      return fpsX100;
+    }
+    frames += delivered;
+    if (nowMs - startMs >= 1000) {
+      fpsX100 = static_cast<int>(frames * 100000 / static_cast<std::uint64_t>(nowMs - startMs));
+      frames = 0;
+      startMs = nowMs;
+    }
+    return fpsX100;
+  }
+};
+
 class PreviewPublisher {
  public:
   static constexpr int kWidth = 480;

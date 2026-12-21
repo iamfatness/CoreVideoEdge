@@ -1,4 +1,5 @@
 #include "edge/EdgeConfig.h"
+#include "edge/Utf8Path.h"
 
 #include "edge/SubscriptionPolicy.h"
 #include "rpc/Json.h"
@@ -33,7 +34,7 @@ EdgeConfig parseEdgeConfig(const std::string& text, std::vector<std::string>& er
   const auto readInt = [&](const char* key, int& target, int lo, int hi) {
     if (const auto* value = root.get(key)) {
       const double n = value->asNumber(-1);
-      if (!value->isNumber() || n != static_cast<int>(n) || n < lo || n > hi) {
+      if (!value->isNumber() || n < lo || n > hi || n != static_cast<int>(n)) {
         errors.push_back(std::string(key) + " must be a whole number from " + std::to_string(lo) + " to " +
                          std::to_string(hi));
       } else {
@@ -41,6 +42,8 @@ EdgeConfig parseEdgeConfig(const std::string& text, std::vector<std::string>& er
       }
     }
   };
+  config.plan = readPlan(root);
+  if (!config.plan.valid) errors.push_back("Use nonnegative whole plannedMinutes and reserveBytes.");
   readString("displayName", config.displayName);
   if (config.displayName.empty()) config.displayName = defaultDisplayName();
   readString("recordFolder", config.recordFolder);
@@ -65,7 +68,7 @@ EdgeConfig parseEdgeConfig(const std::string& text, std::vector<std::string>& er
 }
 
 EdgeConfig loadEdgeConfig(const std::string& path, std::vector<std::string>& errors) {
-  std::ifstream in(path, std::ios::binary);
+  std::ifstream in(pathFromUtf8(path), std::ios::binary);
   if (!in) {
     errors.push_back("cannot read config file " + path);
     EdgeConfig config;

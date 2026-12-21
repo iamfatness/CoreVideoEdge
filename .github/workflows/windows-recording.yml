@@ -1,0 +1,114 @@
+name: Windows recording checks
+
+on:
+  pull_request:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  miniaudio:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          persist-credentials: false
+      - name: Check the 29 reviewed locations against both header revisions
+        shell: bash
+        run: |
+          set -euo pipefail
+          cd "$RUNNER_TEMP"
+          curl -fsSL --retry 3 -o cpp.tar.zst https://github.com/github/codeql-action/releases/download/codeql-bundle-v2.27.7/codeql-bundle-cpp-linux64.tar.zst
+          echo '2488602f8d85350466e1ba7744d58ebde46ea23703ff8945fff2ac59d826a10e  cpp.tar.zst' | sha256sum --check
+          tar --zstd -xf cpp.tar.zst
+          curl -fsSL --retry 3 -o original.h https://raw.githubusercontent.com/iamfatness/CoreVideoEdge/21933952e90f993b956d80f9b543d0e82ea5175d/native/zoom-engine/third_party/miniaudio/miniaudio.h
+          test "$(git hash-object original.h)" = 47332e11a1a3b6596db8e7b86b7d2f87f0afe0cb
+          python3 "$GITHUB_WORKSPACE/scripts/tests/miniaudio-coverage.py" "$RUNNER_TEMP/codeql/codeql" "$RUNNER_TEMP/original.h"
+
+  windows:
+    runs-on: windows-2022
+    timeout-minutes: 30
+    defaults:
+      run:
+        shell: pwsh
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          persist-credentials: false
+      - uses: actions/setup-dotnet@26b0ec14cb23fa6904739307f278c14f94c95bf1 # v5
+        with:
+          dotnet-version: '10.0.x'
+      - uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6
+        with:
+          node-version: '24'
+          package-manager-cache: false
+      - name: Verify and install media probes for tests only
+        run: |
+          $zip = Join-Path $env:RUNNER_TEMP 'ffmpeg-8.1.1.zip'
+          $target = Join-Path $env:RUNNER_TEMP 'media-tools'
+          Invoke-WebRequest -Uri 'https://github.com/GyanD/codexffmpeg/releases/download/8.1.1/ffmpeg-8.1.1-essentials_build.zip' -OutFile $zip
+          if ((Get-FileHash -LiteralPath $zip -Algorithm SHA256).Hash -ne '6f58ce889f59c311410f7d2b18895b33c03456463486f3b1ebc93d97a0f54541') {
+            throw 'FFmpeg package checksum mismatch'
+          }
+          Expand-Archive -LiteralPath $zip -DestinationPath $target
+          $bin = Join-Path $target 'ffmpeg-8.1.1-essentials_build/bin'
+          foreach ($tool in 'ffmpeg.exe','ffprobe.exe') {
+            if (!(Test-Path -LiteralPath (Join-Path $bin $tool))) { throw "Missing $tool" }
+          }
+          Add-Content -LiteralPath $env:GITHUB_PATH -Value $bin
+      - name: Test validator failure handling
+        run: node --test scripts/tests/validator-control.test.mjs
+      - name: Build SDK-free Release and test native and desktop
+        run: |
+          ffmpeg -version
+          ffprobe -version
+          ./scripts/build.ps1 -NoZoomEngine
+      - name: Audit NuGet packages
+        run: |
+          dotnet restore app/CoreVideoEdge.sln -p:Platform=x64 -p:NuGetAuditMode=all '-warnaserror:NU1900,NU1901,NU1902,NU1903,NU1904'
+      - name: Smoke test a synthetic recording
+        run: node scripts/validate-edge-iso.mjs --sources 1 --seconds 10 --format 720/30 --recover-test --plan-test --out build/qa
+      - name: Check synthetic room confirmation and every paired slate
+        run: node scripts/validate-edge-iso.mjs --sources 2 --seconds 25 --format 720/30 --room-move --out build/qa
+      - name: Test release asset validation with dummy files
+        run: |
+          ./scripts/tests/beta-assets.ps1
+          ./scripts/tests/qualification.ps1
+      - name: Exercise NSIS on this disposable runner with SDK-free fixtures
+        run: |
+          $compiler = Join-Path ([Environment]::GetFolderPath('ProgramFilesX86')) 'NSIS\makensis.exe'
+          if (!(Test-Path -LiteralPath $compiler)) {
+            choco install nsis --version=3.11 -y --no-progress
+            if ($LASTEXITCODE) { throw 'NSIS installation failed.' }
+          }
+          ./scripts/tests/windows-installer.ps1
+      - name: Exercise CPU SRT and receiver recovery during a synthetic recording
+        run: node scripts/validate-edge-iso.mjs --sources 1 --seconds 30 --format 720/30 --plan-test --feeds srt --srt-software --concurrent --receiver-cycle --out build/qa
+      - name: Hold one relay inside the disposable SDK-free lab
+        run: |
+          ./scripts/build-stall-lab.ps1 -Isolated
+          node scripts/stall-lab.mjs relay 65 --isolated --sources=2
+      - name: Check late space loss, reserve warnings and delayed journal flush
+        run: |
+          foreach ($case in 'late-space','reserve','reserve-manifest','journal','journal-queue') {
+            node scripts/stall-lab.mjs $case 10 --isolated --sources=2
+            if ($LASTEXITCODE) { throw "Failed storage drill $case" }
+          }
+      - name: Verify desktop client close and emergency recovery
+        timeout-minutes: 4
+        run: |
+          dotnet build scripts/tests/ClientShutdown -c Release -p:Platform=x64
+          if ($LASTEXITCODE) { throw 'Could not build shutdown lab.' }
+          dotnet scripts/tests/ClientShutdown/bin/x64/Release/net10.0/ClientShutdown.dll
+      - name: Retain synthetic results only
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
+        with:
+          name: windows-recording-results
+          path: build/qa/run-*/results.json
+          if-no-files-found: warn
+          retention-days: 14

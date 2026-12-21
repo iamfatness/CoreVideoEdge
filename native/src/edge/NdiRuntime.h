@@ -56,6 +56,7 @@ struct Api {
   void* (*sendCreate)(const SendCreate*) = nullptr;
   void (*sendDestroy)(void*) = nullptr;
   void (*sendVideo)(void*, const Video*) = nullptr;
+  void (*sendVideoAsync)(void*, const Video*) = nullptr;
   void (*sendAudio)(void*, const Audio*) = nullptr;
   int (*sendConnections)(void*, std::uint32_t) = nullptr;
   void* (*findCreate)(const FindCreate*) = nullptr;
@@ -76,6 +77,7 @@ struct Api {
 
 // Loads once per process. nullptr when the runtime is not installed; `error`
 // then names what was tried (operator-readable).
+bool installed();
 const Api* load(std::string& error);
 
 }  // namespace corevideo::edge::ndi

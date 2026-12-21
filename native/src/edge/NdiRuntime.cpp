@@ -20,7 +20,10 @@ namespace {
 
 #if defined(_WIN32)
 using Library = HMODULE;
-Library open(const std::filesystem::path& p) { return LoadLibraryW(p.wstring().c_str()); }
+Library open(const std::filesystem::path& p) {
+  if (!p.is_absolute()) return nullptr;
+  return LoadLibraryExW(p.c_str(), nullptr, LOAD_LIBRARY_SEARCH_DLL_LOAD_DIR | LOAD_LIBRARY_SEARCH_SYSTEM32);
+}
 void* sym(Library l, const char* n) { return reinterpret_cast<void*>(GetProcAddress(l, n)); }
 #else
 using Library = void*;
@@ -38,7 +41,6 @@ std::vector<std::filesystem::path> candidates() {
     list.push_back(base / "NDI/NDI 5 Runtime/v5/Bin/x64/Processing.NDI.Lib.x64.dll");
   }
   if (const char* root = std::getenv("NDI_RUNTIME_DIR")) list.push_back(std::filesystem::path(root) / "Processing.NDI.Lib.x64.dll");
-  list.emplace_back("Processing.NDI.Lib.x64.dll");  // last: a search-path lookup
 #elif defined(__APPLE__)
   list.emplace_back("libndi.dylib");
   list.emplace_back("/usr/local/lib/libndi.dylib");
@@ -59,6 +61,13 @@ void bind(T& fn, Library l, const char* name) {
 
 }  // namespace
 
+bool installed() {
+  std::error_code ec;
+  for (const auto& path : candidates())
+    if (path.is_absolute() && std::filesystem::is_regular_file(path, ec)) return true;
+  return false;
+}
+
 const Api* load(std::string& error) {
   static std::once_flag once;
   static Api api;
@@ -77,6 +86,7 @@ const Api* load(std::string& error) {
     bind(api.sendCreate, lib, "NDIlib_send_create");
     bind(api.sendDestroy, lib, "NDIlib_send_destroy");
     bind(api.sendVideo, lib, "NDIlib_send_send_video_v2");
+    bind(api.sendVideoAsync, lib, "NDIlib_send_send_video_async_v2");
     bind(api.sendAudio, lib, "NDIlib_send_send_audio_v2");
     bind(api.sendConnections, lib, "NDIlib_send_get_no_connections");
     bind(api.findCreate, lib, "NDIlib_find_create_v2");

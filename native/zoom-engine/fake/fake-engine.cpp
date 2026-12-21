@@ -61,11 +61,13 @@
 #endif
 
 #include "engine-ipc.h"
+#include "audio-arrival.h"
 #include "iso-video-ring.h"
 #include "iso-video-demand.h"
 #include "engine-writer.h"  // EngineIpc::init / EngineIpc::write (thread-safe)
 #include "fake-comms.h"     // Edge delta 8: talkback emulation
 
+#include <algorithm>
 #include <atomic>
 #include <chrono>
 #include <cmath>
@@ -84,6 +86,8 @@
 static void diag(const std::string& line) {
     const char* path = std::getenv("COREVIDEO_FAKE_ENGINE_LOG");
     if (!path || !*path) return;
+    static std::mutex logMutex;
+    std::lock_guard<std::mutex> lock(logMutex);
     std::ofstream out(path, std::ios::app);
     if (out) out << line << "\n";
 }
@@ -243,7 +247,7 @@ struct AudioToneTarget {
 // ── A/V CLAP: content-level sync measurement without a person or a meeting ───
 // The real clap test needs someone in a live meeting clapping at a camera. This
 // synthesizes the same event: at a known instant the video goes FULL WHITE for
-// exactly one frame and the audio carries a full-scale burst at the SAME instant.
+// one frame by default and the audio carries a full-scale burst at the SAME instant.
 // Record it, find both events in the file, and the separation IS the pipeline's
 // content-level A/V skew — the number no stream-alignment check can see.
 //
@@ -471,8 +475,7 @@ static void produce_frame_locked(Target& t, uint64_t tick) {
         std::memset(yp, pulse, static_cast<size_t>(pulseRows) * w);
     }
 
-    // A/V clap: one full-white frame. Restored on the very next frame, so the
-    // event is exactly one frame long and unambiguous to find in the recording.
+    // A/V clap: restore the gradient after the last flash frame.
     if (t.clapRestore) {
         std::memcpy(yp, t.luma.data(), y_len);
         t.clapRestore = false;
@@ -584,7 +587,7 @@ static void produce_audio_locked(const std::string& uuid, AudioToneTarget& targe
         std::atomic_thread_fence(std::memory_order_release);
         slot->sample_rate = 48000;
         slot->channels = 1;
-        slot->reserved = 0;
+        slot->reserved = edge_audio::stampNow();
         slot->byte_len = 480 * sizeof(int16_t);
         auto* pcm = reinterpret_cast<int16_t*>(slotBase + sizeof(ShmAudioRingSlot));
         for (int i = 0; i < 480; ++i) {
@@ -659,6 +662,12 @@ static void producer_loop() {
         try { clapIntervalMs = std::stoi(c); } catch (...) {}
         if (clapIntervalMs < 0) clapIntervalMs = 0;
     }
+    // When testing frame-rate conversion the flash must span a whole output
+    // frame or the decimator can legitimately discard the only white frame.
+    int flashFrames = 1;
+    if (const char* c = std::getenv("COREVIDEO_FAKE_FLASH_FRAMES")) {
+        try { flashFrames = std::clamp(std::stoi(c), 1, 8); } catch (...) {}
+    }
     const uint64_t clapEveryTicks =
         clapIntervalMs > 0
             ? (std::max)(static_cast<uint64_t>(1),
@@ -700,8 +709,11 @@ static void producer_loop() {
                 // at an arbitrary moment still captures several.
                 if (clapEveryTicks > 0 && tick % clapEveryTicks == 0) {
                     g_clapInstant = clock::now();
-                    for (auto& [uuid, t] : g_targets) t.clapPending = true;
                     for (auto& [uuid, a] : g_audioTargets) a.clapPending = true;
+                }
+                if (clapEveryTicks && tick >= clapEveryTicks &&
+                    tick % clapEveryTicks < static_cast<uint64_t>(flashFrames)) {
+                    for (auto& [uuid, t] : g_targets) t.clapPending = true;
                 }
                 // COREVIDEO_FAKE_NO_VIDEO=1: audio-only mode for the audio soak
                 // (4x video synthesis saturated the box: worker 43.6/50 ticks/s
@@ -805,7 +817,21 @@ static void fake_forget_media_locked() {
 static void fake_room_move(int status, std::vector<Participant> roster) {
     EngineIpc::write(R"({"cmd":"debug","stage":"meeting_status","status":)" + std::to_string(status) +
                      R"(,"result":0})");
-    { std::lock_guard<std::mutex> lk(g_mtx); fake_forget_media_locked(); g_joined = false; }
+    {
+        std::lock_guard<std::mutex> lk(g_mtx);
+        const auto since = std::chrono::duration_cast<std::chrono::microseconds>(
+            std::chrono::steady_clock::now() - g_clapInstant).count();
+        size_t pending = 0, notStarted = 0;
+        for (const auto& entry : g_audioTargets) {
+            if (entry.second.clapPending || entry.second.clapSamplesRemaining > 0) ++pending;
+            if (entry.second.clapPending) ++notStarted;
+        }
+        fake_forget_media_locked();
+        g_joined = false;
+        diag("room-slate status=" + std::to_string(status) + " since_us=" +
+             std::to_string(since) + " pending=" + std::to_string(pending) +
+             " not_started=" + std::to_string(notStarted));
+    }
     EngineIpc::write(R"({"cmd":"raw_media_status","active":false,"reason":"meeting_left"})");
     EngineIpc::write(R"({"cmd":"left"})");
     std::this_thread::sleep_for(std::chrono::milliseconds(600));
@@ -1074,8 +1100,9 @@ int main(int argc, char** argv) {
         } else if (ipc_command_is(line, IPC_CMD_SUBSCRIBE_AUDIO)) {
             // Z4a: start a deterministic tone stream over the real ring transport.
             std::string uuid = json_str(line, "source_uuid");
+            const uint32_t pid = json_uint(line, "participant_id");
+            bool mapped = false;
             {
-                const uint32_t pid = json_uint(line, "participant_id");
                 const bool isMix = uuid.rfind("meeting-audio-", 0) == 0;
                 // Mix is keyed at synthetic id 0 (#465); isolate still needs a
                 // real Zoom user id.
@@ -1083,12 +1110,17 @@ int main(int argc, char** argv) {
                     std::lock_guard<std::mutex> lk(g_mtx);
                     auto& target = g_audioTargets[uuid];
                     target.participant_id = pid;
+                    const auto video = g_targets.find(uuid);
+                    mapped = video != g_targets.end() && video->second.participant_id == pid;
                     // The meeting mix has its own audio-only target: fixed
                     // 330Hz keeps program-vs-ISO routing measurable in tests.
                     if (isMix)
                         target.fixedFreq = 330.0;
                 }
             }
+            if (mapped && pid && uuid.rfind("edge-s", 0) == 0)
+                EngineIpc::write(R"({"cmd":"debug","stage":"binding_ready","source_uuid":")" +
+                    json_escape(uuid) + R"(","participant_id":)" + std::to_string(pid) + "}");
             EngineIpc::write(
                 R"({"cmd":"debug","stage":"audio_subscribe","source_uuid":")" +
                 json_escape(uuid) + "\"}");

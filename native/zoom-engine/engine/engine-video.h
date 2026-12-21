@@ -84,6 +84,7 @@ public:
                    const std::string &source_uuid,
                    IpcFd e2p_fd,
                    uint32_t resolution);
+    bool bound(const std::string &uuid, uint32_t participant_id) const;
     void set_raw_media_active(bool active);
     void unsubscribe(const std::string &source_uuid);
     void resubscribe_all();

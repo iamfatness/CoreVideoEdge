@@ -14,19 +14,17 @@ standard, about 100 Mbps with Enhanced Media / HBM; a 1080p30 feed is about
 4-6 Mbps). One CoreVideo Pro client tops out around 8 high-quality feeds. Each
 Edge adds another full-quality budget. Resolution is never traded for count.
 
-v1 is three features lifted from CoreVideo Pro, and nothing else:
+Edge joins muted with its camera off. Route up to eight guests, check the
+delivered picture in Monitor and arm only the slots you want to record.
+Each armed slot gets one MP4 with isolated pre-mix audio and a shared start
+time. Optional NDI or SRT feeds carry routed guests to Pro. Comms provides
+talkback for an eligible host or co-host.
 
-1. **Zoom sign-in and join**: Pro's OAuth broker flow
-   (`https://corevideo.iamfatness.us`), joins muted with the camera off.
-2. **Sources**: the meeting roster; the operator (or `edge.json`) picks which
-   participants this node subscribes to. Hard cap 6 at 1080p by default. The
-   meeting is never auto-subscribed.
-3. **ISO record**: one MP4 per selected source (that source's video plus its
-   isolated, pre-mix audio, silence-filled on one shared epoch), plus
-   `manifest.json`.
-
-Those files are the v1 hand-off. Live relay to CoreVideo Pro is out of scope
-for v1 (the relay sketched in `SPEC.md` is not implemented).
+See the [architecture review and recording release checklist](docs/RECORDING-REVIEW.md)
+for measured results, remaining risks and rehearsal steps.
+The [reliability specification](docs/superpowers/specs/2026-12-21-recording-reliability-design.md)
+and [implementation plan](docs/superpowers/plans/2026-12-21-recording-reliability.md)
+describe proposed work for production recording.
 
 ```
 <RecordingFolder>/<prefix>-<yyyymmdd-hhmmss>/
@@ -51,13 +49,13 @@ for v1 (the relay sketched in `SPEC.md` is not implemented).
 ## Build (Release, Windows x64)
 
 Needs Visual Studio 2022+ with the C++ x64 tools, CMake 3.24+ and Ninja (both
-ship with Visual Studio), the .NET 9 SDK, and for the real engine the Zoom
+ship with Visual Studio), the .NET 10 SDK, and for the real engine the Zoom
 Meeting SDK for Windows. The SDK is **not** in git. Edge builds against the
 Meeting SDK **7.1.5.43953** (the talkback controller Comms needs;
 the OBS plugin and ZComms ship on it too). Pro is still on 7.0.5.
 
 ```powershell
-$env:ZOOM_SDK_DIR = 'C:\path\to\zoom-sdk-windows-7.0.5.39292\x64'   # folder with h\zoom_sdk.h and lib\sdk.lib
+$env:ZOOM_SDK_DIR = 'C:\path\to\zoom-sdk-windows-7.1.5.43953\x64'   # folder with h\zoom_sdk.h and lib\sdk.lib
 .\scripts\build.ps1            # native node + real and fake engines + app, runs the native and .NET test suites
 .\scripts\build.ps1 -Dist      # also stages dist\CoreVideoEdge (app + node + engine + SDK runtime) for an Edge machine
 .\scripts\build.ps1 -NoZoomEngine   # a machine without the SDK: fake engine only
@@ -75,33 +73,51 @@ dotnet test app\CoreVideoEdge.Tests\CoreVideoEdge.Tests.csproj -c Release -p:Pla
 
 Outputs: `build\bin\corevideo-edge.exe`, `corevideo-zoom-engine.exe` (with the
 SDK runtime copied beside it), `corevideo-zoom-engine-fake.exe`;
-`app\CoreVideoEdge.Desktop\bin\x64\Release\net9.0\CoreVideoEdge.exe`.
+`app\CoreVideoEdge.Desktop\bin\x64\Release\net10.0\CoreVideoEdge.exe`.
 
-## Windows beta (installer + GitHub pre-release)
+## Windows beta (installer + GitHub prerelease)
 
-```powershell
-$env:ZOOM_SDK_DIR = '...\zoom-sdk-windows-7.1.5.43953\x64'
-.\scripts\package-release.ps1 -TestInstaller     # clean tree required
-```
+Run `./scripts/package-release.ps1 -ZoomSdkDir C:\sdk\x64` from PowerShell on a
+clean Windows x64 development machine. This creates an **unsigned local trial**
+in `out\release\local-…`. It runs native and managed tests, publishes a
+self-contained desktop app, checks the pinned SDK runtime and .NET runtime,
+starts the staged node with the fake engine and renders Routing headlessly.
+It inventories payload files before writing the manifest, unpacks the ZIP for
+verification and builds a per-user NSIS installer. Each deliverable has a
+SHA-256 file. The packaging command never installs software or uploads files.
 
-Builds everything in Release, runs both test suites, publishes the app
-self-contained (the Edge machine needs no .NET install), stages it with the
-node, engines and Zoom SDK runtime, and gates the staged folder (node
-`--version`, node + fake engine answer `state`, app renders Routing
-headlessly). It writes `out\release\<releaseId>\`: the zip, an unsigned NSIS
-`Setup.exe` (per-user, `%LOCALAPPDATA%\Programs\CoreVideoEdge`, Start menu
-shortcut, installs the VC++ runtime only if it is missing), `.sha256` files and
-`build-manifest.json`. `-TestInstaller` also installs silently into a scratch
-folder, re-runs the gates on the installed copy, uninstalls and checks nothing
-is left; it refuses to run where Edge is already installed.
+The [qualification log](docs/RECORDING-PROGRESS.md) tracks the release gates.
+Use the [test beta checklist](docs/TEST-BETA.md) for publication and verification.
+Only after sign-off, use `-SelfSignedTestBeta -Evidence $privateEvidencePath -ReleaseId test-beta-YYYY-MM-DD-<sha7>`
+with an unused ID for the tested commit. The local CoreVideo test certificate
+signs the Edge executables, owned managed assemblies, uninstaller and installer.
+**This test certificate is self-signed. Windows may warn about the publisher.**
+Do not add a trusted root. Compare the expected signer and all hashes. Keep
+keys, qualification data, scratch folders and the private SDK archive local.
+Never publish the `sdk-assets` draft or upload the whole output directory.
 
-Release id `beta-YYYY-MM-DD-<sha7>`. Publish: push the tag, then
-`gh release create <id> --prerelease --title "CoreVideo Edge <id>" --notes-file <notes>`
-with the five files. Never publish the `sdk-assets` draft.
+Setup uses a new directory for each release in
+`%LOCALAPPDATA%\Programs\CoreVideoEdge-builds`. Close Edge first. Keep the
+previous verified installer. If rollback is needed, finish the take, close
+the app, preserve recordings and settings, uninstall the active build, then
+install the verified previous build into a **new empty directory**. Use an
+isolated recording destination and keep newer unfinished takes offline from
+older versions. Do not use an old uninstaller against the new installation.
+Verify the Start shortcut, installed files, fake-engine startup and settings
+before rejoining a meeting. Test all of this on disposable Windows first.
+
+The release script includes .NET 10.0.16 by default. Before packaging, check
+the [current .NET 10 patch](https://dotnet.microsoft.com/en-us/platform/support/policy/dotnet-core)
+and pass `-RuntimeVersion` for a newer patch. Check `dotnetRuntime` in the build manifest.
 
 Not in the package: the NDI runtime (NDI feeds; install NDI 6 Runtime/Tools)
 and FFmpeg (SRT feeds; on `PATH` or `COREVIDEO_FFMPEG_DIR`). Uninstalling keeps
 settings and sign-in (`%LOCALAPPDATA%\CoreVideoEdge`) and recordings.
+
+Windows recording requires `corevideo-edge-iso.exe` beside the node. Each
+armed slot uses a supervised helper. Keep binaries from the same build
+together. See [recording qualification](docs/RECORDING-PROGRESS.md) for
+the measured memory cost and outstanding checks.
 
 ## Prove it end to end (no meeting, no desktop)
 
@@ -111,15 +127,23 @@ asked, checks the cap refuses one more than the cap (8 by default), subscribes N
 turns Engine Off and On (every feed stops, then returns with no re-routing),
 checks the Monitor preview files are live with a measured fps, records, stops,
 then checks every file with ffprobe and ffmpeg. Needs Node 18+ and ffmpeg/ffprobe
-on PATH.
+on PATH. Each run gets its own folder under `build/validate-out` or the
+parent passed to `--out`. Keep media, logs and live results private. CI
+retains only the fake-engine `results.json`. Run harness tests with
+`node --test scripts/tests/validator-control.test.mjs`.
 
 ```powershell
 node scripts\validate-edge-iso.mjs                          # 4 ISOs, 20 s, 30 fps
-node scripts\validate-edge-iso.mjs --sources 6 --seconds 60  # the full cap
+node scripts\validate-edge-iso.mjs --sources 8 --seconds 60 --silent 3  # the full cap
+node scripts\validate-edge-iso.mjs --sources 2 --seconds 10 --fail-manifest  # fake only
+node scripts\validate-edge-iso.mjs --sources 3 --seconds 16 --crash-node     # fake only
 node scripts\validate-edge-iso.mjs --sources 6 --seconds 30 --fps 60
 node scripts\validate-edge-iso.mjs --sources 6 --seconds 50 --silent 3   # 3 guests never speak
 node scripts\validate-edge-iso.mjs --sources 6 --seconds 30 --room-move  # breakout move mid-take and back
 node scripts\validate-edge-iso.mjs --sources 4 --seconds 15 --format 720/30 --fps 60   # record format
+node scripts\validate-edge-iso.mjs --sources 2 --seconds 30 --feeds ndi --concurrent --receiver-cycle
+node scripts\validate-edge-iso.mjs --sources 2 --seconds 60 --feeds srt --concurrent --rehearsal --minutes 15
+node scripts\validate-edge-iso.mjs --sources 2 --seconds 10 --cycles
 node scripts\validate-edge-iso.mjs --sources 3 --seconds 10 --feeds ndi  # NDI feeds, received by the probe
 node scripts\validate-edge-iso.mjs --sources 3 --seconds 10 --feeds srt  # SRT feeds, received by FFmpeg listeners (Pro's role)
 ```
@@ -136,8 +160,9 @@ It passes only if each ISO has h264 1920x1080 video **and** aac 48 kHz stereo
 audio, both tracks end together, all ISOs end together, no arrival was lost,
 the encoder never held more than 30 unwritten frames and dropped none,
 the frame count matches the source rate, and the fake's synthetic clap
-(a white frame plus an audio burst at the same instant) lines up within one
-frame inside each file and across files.
+(a white flash plus an audio burst at the same instant) lines up within
+45 ms inside each file and 40 ms across files. Fault tests have separate
+expectations in the recording checklist.
 
 To check the files yourself:
 
@@ -153,7 +178,7 @@ Results on the dev box (2026-11-08, NVIDIA hardware H.264, fake engine):
 | 6 ISOs, 30 s, 60 fps | 1800 frames each, 0 lost, clap A/V skew 16-18 ms, spread 2.8 ms |
 | 6 ISOs, 50 s, 3 silent guests | node memory flat at ~530 MB, encoder backlog 0, silent ISOs carry a full-length silent track, clap spread 2.4 ms |
 | **Live Zoom** (2026-11-09), 6 guests, 60 s | 0 lost, 0 dropped, encoder backlog 0, all ISOs end within 43 ms; node peak ~620 MB. Zoom delivered these guests at 1280x720 (upscaled into the 1080p files) |
-| Breakout move mid-take (fake, `--room-move`) | node stays in the meeting, take keeps running, every routed guest back in their slot and received; guests absent from the room hold their frame and record silence |
+| Breakout move mid-take (fake, `--room-move`) | node stays in the meeting, take keeps running, synthetic operator confirms each returning guest before reception resumes, guests absent from the room hold their frame and record silence |
 | 720p / 30 fps constant from a 60 fps source | 1280x720, `avg_frame_rate=30/1`, clap alignment intact; 1080p/60 also passes |
 | NDI feeds (fake) | probe receives `CoreVideo Edge <node> S<n>` at 1920x1080 ~30 fps, 48 kHz stereo, guest metadata |
 | SRT feeds (fake, encrypted) | FFmpeg listener records h264 1920x1080 + aac 48 kHz; an unlistened slot says "Pro is not listening at host:port"; passphrase never in state or log |
@@ -189,7 +214,13 @@ Pro input stays wired when the guest in a slot changes.
   `10000 + n - 1` by default). On Edge set Pro's address, the base port,
   latency (Pro's default 120 ms) and an optional passphrase (same on both
   sides). Each slot calls Pro's matching port: 1080p H.264 at the slot's rate (30, or 60 when the slot is set to 60) + AAC.
-  Needs FFmpeg on the Edge machine (PATH or `COREVIDEO_FFMPEG_DIR`).
+  Needs FFmpeg on the Edge machine (absolute `COREVIDEO_FFMPEG_DIR` or an
+  absolute directory on PATH). To reserve the GPU for ISOs, select **Encode SRT
+  on CPU** before enabling SRT. Rehearse the full load before a show. This can
+  increase CPU load substantially. In the synthetic validator, combine
+  `--feeds srt --concurrent --srt-software --rehearsal --minutes 15 --seconds 60`
+  with the desired source count. Keep ISO software testing (`--software`)
+  separate from relay selection.
 - Pro re-stamps incoming NDI/SRT media on its own clock; Pro's per-input audio
   offset (+-500 ms) is the trim if a feed needs one.
 
@@ -198,8 +229,8 @@ Design: `docs/superpowers/specs/2026-11-09-edge-to-pro-ndi-srt-design.md`.
 ## Run the operator app
 
 ```powershell
-.\app\CoreVideoEdge.Desktop\bin\x64\Release\net9.0\CoreVideoEdge.exe          # real Zoom
-.\app\CoreVideoEdge.Desktop\bin\x64\Release\net9.0\CoreVideoEdge.exe --fake   # synthetic meeting (header says FAKE ENGINE)
+.\app\CoreVideoEdge.Desktop\bin\x64\Release\net10.0\CoreVideoEdge.exe          # real Zoom
+.\app\CoreVideoEdge.Desktop\bin\x64\Release\net10.0\CoreVideoEdge.exe --fake   # synthetic meeting (header says FAKE ENGINE)
 ```
 
 The app finds `corevideo-edge.exe` beside itself, then in `build\bin` up the
@@ -232,13 +263,25 @@ free and the REC tally; failures sit in a banner under it until they clear.
    plain note on the row when the SDK refused a tier). Cells stay pending until the node
    confirms; refusals appear on the row. **Send to Pro** sends every routed slot to CoreVideo Pro over NDI or
    SRT (see `docs/PROTOCOL.md` `set-feeds`).
+   After a disconnect, reconnect or room change, verify the person independently.
+   Choose their current entry on **Routing** and select **Confirm returning guest**.
+   Cancel keeps the last approved picture and silence. Talkback stays off until
+   every uncertain slot is confirmed or cleared. Start a new take for a replacement.
 5. **Monitor.** Tiles scale with the window (every routed guest on screen,
    as large as the window allows). One tile per routed slot from the node's preview files
    (`docs/PROTOCOL.md` "Preview frames"): picture, measured fps and size,
    audio meter, ISO and feed health. Enter opens a larger view.
-6. **Record.** Folder, file prefix, 1080p | 720p (the frame rate is per slot, on Routing), then
+6. **Record.** Enter planned minutes and a reserve in GiB. **Check storage**
+   performs a small write. **Test drive for 30 seconds** measures sustained
+   writes. Run the generated encoder and receiver rehearsal separately.
+   Folder, file prefix, 1080p | 720p (the frame rate is per slot, on Routing), then
    **Start recording**. The table shows frames, lost, held, cadence and size per
    ISO. **Stop recording** (confirmed) finalizes every file and the manifest.
+   During capture, add short editorial markers. After closing, select a take
+   under **Recovery** and choose **Back up and verify**. Pick a separate disk.
+   The handoff includes a private take-report.json. Retry the same destination
+   to recheck existing files and continue on missing files. For support, review
+   **Connect → Preview diagnostics** before saving a local ZIP.
 7. **Comms.** Zoom talkback to talent from this node's own participant (the
    ZComms talkback station, in Edge's look). Hold a person's cell to talk
    (digits 1-9 key the first nine), **ALL CALL** or Space for everyone,
@@ -260,7 +303,7 @@ node scripts\capture-ui-fixtures.mjs build\bin\corevideo-edge.exe out\captures D
 
 ### macOS (not built yet)
 
-`CoreVideoEdge.Core` and the app target plain `net9.0`. Two seams are
+`CoreVideoEdge.Core` and the app target plain `net10.0`. Two seams are
 Windows-only today and fail loudly elsewhere: token protection
 (`EdgeSecretProtection`: DPAPI on Windows; macOS refuses to store tokens until
 the Keychain store is written) and the `corevideo://` registration

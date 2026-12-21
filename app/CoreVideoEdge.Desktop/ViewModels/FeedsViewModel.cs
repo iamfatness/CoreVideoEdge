@@ -17,6 +17,9 @@ public sealed class FeedsViewModel : ObservableObject
     private string _passphrase = "";
     private string? _error;
     private bool _fieldsFromState;
+    private bool _software;
+    public bool SupportsSoftware => F?.SrtSoftware != null;
+    public bool Software { get => _software; set => Set(ref _software, value); }
 
     public FeedsViewModel(MainViewModel main)
     {
@@ -25,7 +28,7 @@ public sealed class FeedsViewModel : ObservableObject
         SelectNdiCommand = new AsyncCommand(() => SelectAsync("ndi"), main.ReportError, () => !Busy);
         SelectSrtCommand = new AsyncCommand(() => SelectAsync("srt"), main.ReportError, () => !Busy);
         ApplySrtCommand = new AsyncCommand(() => SendSrtAsync(clearPassphrase: false), main.ReportError, () => !Busy && SrtHostValid);
-        ClearPassphraseCommand = new AsyncCommand(() => SendSrtAsync(clearPassphrase: true), main.ReportError, () => !Busy);
+        ClearPassphraseCommand = new AsyncCommand(() => SendSrtAsync(clearPassphrase: true), main.ReportError, () => !Busy && SrtHostValid);
     }
 
     public AsyncCommand SelectOffCommand { get; }
@@ -70,12 +73,16 @@ public sealed class FeedsViewModel : ObservableObject
         get
         {
             var f = F;
+            if (f?.Slots.Any(s => s.State == "stopping") == true) return "Closing previous feeds…";
             if (f is null || f.Mode == "off") return "Feeds off. Pro gets these guests only from the ISO files.";
             var kind = f.Mode == "ndi" ? "NDI" : "SRT";
             if (f.Slots.Count == 0) return $"{kind} on. Route a guest to send it.";
             var sending = f.Slots.Count(s => s.State == "sending");
             var failed = f.Slots.Count(s => s.State == "failed");
-            return $"{kind}: {sending} of {f.Slots.Count} sending" + (failed > 0 ? $", {failed} failed" : "");
+            var cpu = f.Slots.Count(s => s.Encoder == "libx264");
+            var lost = f.Slots.Sum(s => s.DiscardedAudioFrames ?? 0);
+            return $"{kind} · {sending} of {f.Slots.Count} sending" + (failed > 0 ? $", {failed} failed" : "")
+                + (cpu > 0 ? $", {cpu} on CPU" : "") + (lost > 0 ? $", {lost} audio frames discarded" : "");
         }
     }
     public Tone SummaryTone
@@ -85,7 +92,8 @@ public sealed class FeedsViewModel : ObservableObject
             var f = F;
             if (f is null || f.Mode == "off" || f.Slots.Count == 0) return Tone.Neutral;
             if (f.Slots.Any(s => s.State == "failed")) return Tone.Error;
-            return f.Slots.All(s => s.State == "sending") ? Tone.Live : Tone.Warn;
+            return f.Slots.All(s => s.State == "sending" && s.Connected != false && !(s.DiscardedAudioFrames > 0) &&
+                (s.Encoder != "libx264" || f.SrtSoftware == true)) ? Tone.Live : Tone.Warn;
         }
     }
     public string? FirstError => F?.Slots.FirstOrDefault(s => s.Error is not null)?.Error;
@@ -99,7 +107,7 @@ public sealed class FeedsViewModel : ObservableObject
         // SRT needs an address first: picking the segment only reveals the fields.
         if (mode == "srt" && NodeMode != "srt") return;
         if (mode == NodeMode) { _selected = null; RaiseAll(); return; }
-        await SendAsync(new { mode });
+        await SendAsync(mode, new { mode });
     }
 
     private Task SendSrtAsync(bool clearPassphrase)
@@ -107,30 +115,37 @@ public sealed class FeedsViewModel : ObservableObject
         var port = int.Parse(_port.Trim(), CultureInfo.InvariantCulture);
         var latency = int.Parse(_latency.Trim(), CultureInfo.InvariantCulture);
         var host = _host.Trim();
-        if (clearPassphrase)
-            return SendAsync(new { mode = "srt", srtHost = host, srtBasePort = port, srtLatencyMs = latency, srtPassphrase = "" });
-        // Omitted = the node keeps the passphrase it has.
-        return _passphrase.Length > 0
-            ? SendAsync(new { mode = "srt", srtHost = host, srtBasePort = port, srtLatencyMs = latency, srtPassphrase = _passphrase })
-            : SendAsync(new { mode = "srt", srtHost = host, srtBasePort = port, srtLatencyMs = latency });
+        var fields = new Dictionary<string, object>
+        {
+            ["mode"] = "srt", ["srtHost"] = host, ["srtBasePort"] = port, ["srtLatencyMs"] = latency,
+        };
+        if (SupportsSoftware) fields["srtSoftware"] = Software;
+        if (clearPassphrase || _passphrase.Length > 0)
+            fields["srtPassphrase"] = clearPassphrase ? "" : _passphrase;
+        return SendAsync("srt", fields);
     }
 
-    private async Task SendAsync(object fields)
+    private async Task SendAsync(string mode, object fields)
     {
-        _pendingMode = (string)fields.GetType().GetProperty("mode")!.GetValue(fields)!;
+        _pendingMode = mode;
         RaiseAll();
-        var result = await _main.SendAsync("set-feeds", fields);
+        EdgeCommandResult result;
+        try { result = await _main.SendAsync("set-feeds", fields); }
+        finally
+        {
+            _pendingMode = null;
+            RaiseAll();
+        }
         if (result.Ok)
         {
             _passphrase = "";        // write-only: drop it from the app as soon as it is sent
             _error = null;
-            if (F?.Mode == _pendingMode) _selected = null;
+            if (F?.Mode == mode) _selected = null;
         }
         else
         {
             _error = result.Error;
         }
-        _pendingMode = null;
         RaiseAll();
     }
 
@@ -144,6 +159,7 @@ public sealed class FeedsViewModel : ObservableObject
             if (!_fieldsFromState && f.SrtHost is not null)
             {
                 _host = f.SrtHost;
+                _software = f.SrtSoftware == true;
                 if (f.SrtBasePort is int p) _port = p.ToString(CultureInfo.InvariantCulture);
                 if (f.SrtLatencyMs is int l) _latency = l.ToString(CultureInfo.InvariantCulture);
                 _fieldsFromState = true;
@@ -165,7 +181,7 @@ public sealed class FeedsViewModel : ObservableObject
     private static readonly string[] Names =
     [
         nameof(Visible), nameof(NodeMode), nameof(Shown), nameof(IsOff), nameof(IsNdi), nameof(IsSrt), nameof(Busy),
-        nameof(Host), nameof(Port), nameof(Latency), nameof(Passphrase), nameof(SrtHostValid), nameof(PassphraseSet),
+        nameof(Software), nameof(SupportsSoftware), nameof(Host), nameof(Port), nameof(Latency), nameof(Passphrase), nameof(SrtHostValid), nameof(PassphraseSet),
         nameof(PassphraseNote), nameof(PortsNote), nameof(ApplySrtText), nameof(Error), nameof(ErrorVisible),
         nameof(Summary), nameof(SummaryTone), nameof(FirstError), nameof(FirstErrorVisible),
     ];

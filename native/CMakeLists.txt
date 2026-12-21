@@ -41,6 +41,13 @@ add_library(edge_core STATIC
   src/edge/IsoMp4Writer.cpp
   src/edge/IsoSourceRecorder.cpp
   src/edge/IsoSession.cpp
+  src/edge/TakeJournal.cpp
+  src/edge/RecoveryCatalog.cpp
+  src/edge/MediaTools.cpp
+  src/edge/RecoveryJob.cpp
+  src/edge/VerifiedCopy.cpp
+  src/edge/RecordingCapacity.cpp
+  src/edge/StorageProbe.cpp
   src/edge/EdgeConfig.cpp
   src/edge/CommsRelay.cpp
   src/edge/PreviewPublisher.cpp
@@ -49,11 +56,38 @@ add_library(edge_core STATIC
   src/edge/SrtFeedSink.cpp
 )
 target_include_directories(edge_core PUBLIC src)
-target_link_libraries(edge_core PUBLIC edge_lifted mfplat mfreadwrite mfuuid mf ole32)
+target_link_libraries(edge_core PUBLIC edge_lifted bcrypt mfplat mfreadwrite mfuuid mf ole32)
 target_compile_definitions(edge_core PUBLIC EDGE_VERSION="${PROJECT_VERSION}")
 
 add_executable(corevideo-edge src/edge/main.cpp)
 target_link_libraries(corevideo-edge PRIVATE edge_core)
+
+option(EDGE_STALL_LAB "Build a disposable fake-only node for writer-stall experiments" OFF)
+option(EDGE_ISOLATE_LAB "Use one supervised child per ISO in the stall lab" OFF)
+if(EDGE_ISOLATE_LAB AND NOT EDGE_STALL_LAB)
+  message(FATAL_ERROR "Isolated writer prototype requires EDGE_STALL_LAB")
+endif()
+if(EDGE_STALL_LAB)
+  if(EDGE_BUILD_ZOOM_ENGINE)
+    message(FATAL_ERROR "The stall lab requires a separate SDK-free build directory.")
+  endif()
+  target_compile_definitions(edge_core PUBLIC EDGE_STALL_LAB)
+  target_include_directories(edge_core PUBLIC tests/stall-lab)
+  set_target_properties(corevideo-edge PROPERTIES OUTPUT_NAME corevideo-edge-stall-lab)
+endif()
+
+# Production uses an isolated writer per ISO. Only the comparison lab
+# can build an in-process session. Lab and release binaries never mix.
+if(NOT EDGE_STALL_LAB OR EDGE_ISOLATE_LAB)
+  target_compile_definitions(edge_core PUBLIC EDGE_ISO_PROCESS)
+  target_sources(edge_core PRIVATE src/edge/IsoProcess.cpp)
+  add_executable(corevideo-edge-iso src/edge/iso-worker-main.cpp)
+  target_link_libraries(corevideo-edge-iso PRIVATE edge_core)
+  add_dependencies(corevideo-edge corevideo-edge-iso)
+  if(EDGE_STALL_LAB)
+    set_target_properties(corevideo-edge-iso PROPERTIES OUTPUT_NAME corevideo-edge-iso-lab)
+  endif()
+endif()
 
 # Verification probe for Edge's NDI feeds (loads the NDI runtime at run time).
 add_executable(corevideo-edge-ndi-probe tools/ndi-probe.cpp)
@@ -137,10 +171,15 @@ endif()
 enable_testing()
 add_executable(corevideo-edge-tests
   tests/TestMain.cpp
+  tests/JsonWriteTest.cpp
   tests/MeetingInputTest.cpp
   tests/SubscriptionPolicyTest.cpp
   tests/IsoAudioTimelineTest.cpp
   tests/IsoNamingTest.cpp
+  tests/TakeLifecycleTest.cpp
+  tests/TakeJournalTest.cpp
+  tests/RecoveryCatalogTest.cpp
+  tests/MediaToolsTest.cpp
   tests/EngineProtocolTest.cpp
   tests/IsoMp4WriterTest.cpp
   tests/EdgeConfigTest.cpp
@@ -151,6 +190,7 @@ add_executable(corevideo-edge-tests
   tests/CommsCoreTest.cpp
   tests/CommsRelayTest.cpp
   tests/MicGuardTest.cpp
+  tests/MiniaudioTest.cpp
   # ZComms' own tests for the ported pieces (tests/comms/test_util.h maps
   # their ZC_CHECK onto this harness).
   tests/comms/ZCommsPortedTest.cpp
@@ -167,5 +207,5 @@ add_executable(corevideo-edge-tests
   tests/comms/test_signal_gate.cpp
 )
 target_include_directories(corevideo-edge-tests PRIVATE src tests)
-target_link_libraries(corevideo-edge-tests PRIVATE edge_core edge_comms_core)
+target_link_libraries(corevideo-edge-tests PRIVATE edge_core edge_comms_audio)
 add_test(NAME corevideo-edge-tests COMMAND corevideo-edge-tests)

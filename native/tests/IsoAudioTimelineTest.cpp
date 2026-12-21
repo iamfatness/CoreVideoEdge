@@ -1,6 +1,9 @@
 #include "TestHarness.h"
 
 #include "edge/IsoAudioTimeline.h"
+#include "audio-arrival.h"
+#include "engine-ipc.h"
+#include "modules/ZoomEngineClient.h"
 
 using corevideo::edge::IsoAudioTimeline;
 
@@ -99,4 +102,47 @@ TEST(IsoAudioTimeline, APacketLateWithinTheHoldbackIsStillPlacedExactly) {
   // A word that began at 1.85 s, read at 1.86 s + 100 ms delivery delay.
   const auto p = t.place(1960 * kMs, 480 * 1);  // ends at 1.96 s read time
   EXPECT_EQ(p.startFrame, std::int64_t{48 * 1950});
+}
+
+TEST(IsoAudioTimeline, DelayedPollsPreserveTheSameStampedStartAcrossWrap) {
+  constexpr std::int64_t epochMs = 65500;
+  const auto stamp = edge_audio::stamp(epochMs + 30);
+  IsoAudioTimeline first, late, legacy;
+  const auto a = edge_audio::recentEnd100ns(stamp, (epochMs + 31) * kMs);
+  const auto b = edge_audio::recentEnd100ns(stamp, (epochMs + 81) * kMs);
+  ASSERT_TRUE(a && b);
+  EXPECT_EQ(*a, *b);
+  const auto initial = first.place(*a - epochMs * kMs, 480, true);
+  EXPECT_EQ(initial.startFrame, 960);
+  EXPECT_EQ(late.place(*b - epochMs * kMs, 480, true).startFrame, initial.startFrame);
+  EXPECT_EQ(first.place(60 * kMs, 480, true).silenceFrames, 0);
+  EXPECT_EQ(legacy.place(30 * kMs, 480).startFrame, 0);
+  EXPECT_FALSE(edge_audio::recentEnd100ns(0, 31 * kMs));
+  EXPECT_FALSE(edge_audio::recentEnd100ns(edge_audio::stamp(40), 31 * kMs));
+  EXPECT_FALSE(edge_audio::recentEnd100ns(stamp, (epochMs + 2031) * kMs));
+}
+
+TEST(IsoAudioTimeline, ExistingPcmRingPreservesLegacyAndStampedPackets) {
+  static_assert(sizeof(ShmAudioRingSlot) == 16);
+  std::vector<unsigned char> memory(audio_ring_region_size(), 0);
+  auto* header = reinterpret_cast<ShmAudioRingHeader*>(memory.data());
+  header->magic = kAudioRingMagic;
+  header->slot_count = kAudioRingSlots;
+  header->slot_payload = kAudioRingSlotPayload;
+  header->write_counter = 2;
+  for (unsigned n = 0; n < 2; ++n) {
+    auto* slot = reinterpret_cast<ShmAudioRingSlot*>(memory.data() + sizeof(*header) + n * audio_ring_slot_stride());
+    slot->seq = 2 * n + 2;
+    slot->byte_len = 960;
+    slot->sample_rate = 48000;
+    slot->channels = 1;
+    slot->reserved = n ? edge_audio::stamp(123) : 0;
+  }
+  std::uint64_t next = 0;
+  std::vector<corevideo::modules::ZoomEnginePcmAudioChunk> chunks;
+  EXPECT_EQ(corevideo::modules::readZoomEnginePcmAudioRing(memory.data(), memory.size(), next, chunks), 0);
+  ASSERT_TRUE(chunks.size() == 2);
+  EXPECT_EQ(chunks[0].arrivalStamp, 0);
+  EXPECT_EQ(chunks[1].arrivalStamp, edge_audio::stamp(123));
+  EXPECT_EQ(chunks[1].pcm.size(), size_t{480});
 }

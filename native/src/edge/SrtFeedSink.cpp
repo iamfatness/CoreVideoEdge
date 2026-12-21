@@ -23,15 +23,29 @@
 
 namespace corevideo::edge {
 
-std::string findFfmpeg() {
+std::filesystem::path findFfmpeg() {
 #if defined(_WIN32)
-  if (const char* dir = std::getenv("COREVIDEO_FFMPEG_DIR"); dir && *dir) {
-    const auto p = std::filesystem::path(dir) / "ffmpeg.exe";
-    if (std::filesystem::exists(p)) return p.string();
+  // Do not search the working directory or silently replace an explicit
+  // configuration. Windows package manager links resolve to their real file.
+  const auto candidate = [](const std::filesystem::path& dir) -> std::filesystem::path {
+    if (!dir.is_absolute() || dir.root_name().native().size() != 2) return {};
+    std::error_code ec;
+    auto exe = std::filesystem::canonical(dir / L"ffmpeg.exe", ec);
+    if (ec || exe.root_name().native().size() != 2 || !std::filesystem::is_regular_file(exe, ec)) return {};
+    return exe;
+  };
+  if (const auto* dir = _wgetenv(L"COREVIDEO_FFMPEG_DIR"); dir && *dir) return candidate(dir);
+  if (const auto* search = _wgetenv(L"PATH")) {
+    std::wstring paths(search);
+    size_t offset = 0;
+    while (offset < paths.size()) {
+      const auto end = paths.find(L';', offset);
+      const auto found = candidate(paths.substr(offset, end - offset));
+      if (!found.empty()) return found;
+      if (end == std::wstring::npos) break;
+      offset = end + 1;
+    }
   }
-  wchar_t found[MAX_PATH]{};
-  if (SearchPathW(nullptr, L"ffmpeg.exe", nullptr, MAX_PATH, found, nullptr) > 0)
-    return std::filesystem::path(found).string();
   return {};
 #else
   if (const char* dir = std::getenv("COREVIDEO_FFMPEG_DIR"); dir && *dir) {
@@ -82,16 +96,34 @@ class SrtSink final : public FeedSink {
     std::lock_guard<std::mutex> lock(audioMutex_);
     audioQueue_.insert(audioQueue_.end(), stereo, stereo + static_cast<size_t>(frames) * 2);
     if (audioQueue_.size() > kAudioQueueMax) {  // FFmpeg not reading: bounded, oldest goes
+      discarded_ += (audioQueue_.size() - kAudioQueueMax) / 2;
       audioQueue_.erase(audioQueue_.begin(), audioQueue_.begin() + static_cast<long long>(audioQueue_.size() - kAudioQueueMax));
     }
     audioCv_.notify_one();
   }
 
   std::string problem() override {
+    // A full FFmpeg pipe can block its pacer independently of frame
+    // ingestion. Never infer delivery from the shared-memory reader.
+    {
+      std::lock_guard<std::mutex> processLock(processMutex_);
+      const auto mark = writeProgress_.load();
+      if (process_ && mark && GetTickCount64() - mark >= 10000) {
+        connected_ = false;
+        writeProgress_ = 0;
+        TerminateProcess(process_, ERROR_TIMEOUT);
+        setProblem("SRT video write stalled. Check the receiver. Retrying.");
+      }
+    }
     std::lock_guard<std::mutex> lock(stateMutex_);
     return problem_;
   }
   bool connected() override { return connected_.load(); }
+  std::uint64_t audioDiscarded() const override { return discarded_.load(); }
+  std::string encoder() const override {
+    if (!connected_) return {};
+    return usingNvenc_ ? "nvenc" : "libx264";
+  }
 
  private:
   std::vector<std::wstring> argv(bool nvenc, const std::wstring& audioPipe) const {
@@ -143,7 +175,7 @@ class SrtSink final : public FeedSink {
   }
 
   void supervise() {
-    bool nvenc = true;
+    bool nvenc = !settings_.software;
     int attempt = 0;
     while (running_.load()) {
       ++attempt;
@@ -159,9 +191,18 @@ class SrtSink final : public FeedSink {
 
   Outcome runOnce(bool nvenc, int attempt) {
     connected_ = false;
+    usingNvenc_ = nvenc;
+    if (attempt > 1) {
+      // A restarted pacer begins with the latest picture. Do not pair it
+      // with speech buffered during a previous receiver outage.
+      std::lock_guard<std::mutex> lock(audioMutex_);
+      discarded_ += audioQueue_.size() / 2;
+      audioQueue_.clear();
+    }
     const std::wstring audioPipe = L"\\\\.\\pipe\\corevideo-edge-srt-" + std::to_wstring(GetCurrentProcessId()) + L"-" +
                                    std::to_wstring(slot_) + L"-" + std::to_wstring(attempt);
-    HANDLE audio = CreateNamedPipeW(audioPipe.c_str(), PIPE_ACCESS_OUTBOUND, PIPE_TYPE_BYTE | PIPE_WAIT, 1, 1 << 20,
+    HANDLE audio = CreateNamedPipeW(audioPipe.c_str(), PIPE_ACCESS_OUTBOUND | FILE_FLAG_FIRST_PIPE_INSTANCE,
+                                    PIPE_TYPE_BYTE | PIPE_WAIT | PIPE_REJECT_REMOTE_CLIENTS, 1, 1 << 20,
                                     1 << 20, 0, nullptr);
     if (audio == INVALID_HANDLE_VALUE) {
       setProblem("Could not create the SRT feed's audio pipe.");
@@ -181,7 +222,7 @@ class SrtSink final : public FeedSink {
       if (CreatePipe(&videoRead, &videoWrite, nullptr, 8 << 20) && CreatePipe(&logRead, &logWrite, nullptr, 0) &&
           SetHandleInformation(videoRead, HANDLE_FLAG_INHERIT, HANDLE_FLAG_INHERIT) &&
           SetHandleInformation(logWrite, HANDLE_FLAG_INHERIT, HANDLE_FLAG_INHERIT)) {
-        std::wstring cmd = quote(widen(ffmpeg_));
+        std::wstring cmd = quote(ffmpeg_.wstring());
         for (const auto& a : argv(nvenc, audioPipe)) cmd += L" " + quote(a);
         HANDLE inherit[2] = {videoRead, logWrite};
         SIZE_T attrSize = 0;
@@ -198,9 +239,19 @@ class SrtSink final : public FeedSink {
           si.StartupInfo.hStdOutput = logWrite;
           si.StartupInfo.hStdError = logWrite;
           si.lpAttributeList = attrs;
-          started = CreateProcessW(nullptr, cmd.data(), nullptr, nullptr, TRUE,
-                                   CREATE_NO_WINDOW | EXTENDED_STARTUPINFO_PRESENT, nullptr, nullptr,
-                                   &si.StartupInfo, &pi);
+          // Keep meeting credentials and FFmpeg debug/report settings out
+          // of the relay process. Use the resolved binary as the application.
+          std::wstring env;
+          for (const auto* name : {L"SystemRoot", L"TEMP", L"TMP"}) {
+            if (const auto* value = _wgetenv(name)) {
+              env += std::wstring(name) + L"=" + value;
+              env.push_back(0);
+            }
+          }
+          env.push_back(0);
+          started = CreateProcessW(ffmpeg_.c_str(), cmd.data(), nullptr, nullptr, TRUE,
+                                   CREATE_NO_WINDOW | EXTENDED_STARTUPINFO_PRESENT | CREATE_UNICODE_ENVIRONMENT,
+                                   env.data(), ffmpeg_.parent_path().c_str(), &si.StartupInfo, &pi);
           DeleteProcThreadAttributeList(attrs);
         }
       }
@@ -218,10 +269,10 @@ class SrtSink final : public FeedSink {
     {
       std::lock_guard<std::mutex> lock(processMutex_);
       process_ = pi.hProcess;
+      writeProgress_ = GetTickCount64();
     }
     std::atomic<bool> alive{true};
     std::atomic<bool> encoderMissing{false};
-    std::string lastLine;
 
     std::thread log([&] {
       std::string line;
@@ -256,10 +307,9 @@ class SrtSink final : public FeedSink {
               setProblem("Pro is not listening at " + settings_.host + ":" + std::to_string(srtPort(settings_, slot_)) +
                          " (turn on SRT input " + std::to_string(slot_) + " in CoreVideo Pro). Retrying.");
             }
-            // FFmpeg echoes the full URL (passphrase included): never keep such a line.
-            if (line.find("rror") != std::string::npos && !mentionsSrt) lastLine = line;
+            // Never echo arbitrary tool text into health or logs.
             line.clear();
-          } else {
+          } else if (line.size() < 4096) {
             line += buf[i];
           }
         }
@@ -268,6 +318,11 @@ class SrtSink final : public FeedSink {
 
     std::thread audioWriter([&] {
       if (!ConnectNamedPipe(audio, nullptr) && GetLastError() != ERROR_PIPE_CONNECTED) return;
+      ULONG peer = 0;
+      if (!GetNamedPipeClientProcessId(audio, &peer) || peer != pi.dwProcessId) {
+        if (alive.load()) killProcess();
+        return;
+      }
       std::vector<float> chunk;
       while (running_.load() && alive.load()) {
         {
@@ -301,7 +356,9 @@ class SrtSink final : public FeedSink {
       }
       if (!frame.empty()) {
         DWORD written = 0;
-        if (!WriteFile(videoWrite, frame.data(), static_cast<DWORD>(frame.size()), &written, nullptr)) break;
+        if (!WriteFile(videoWrite, frame.data(), static_cast<DWORD>(frame.size()), &written, nullptr) ||
+            written != frame.size()) break;
+        writeProgress_ = GetTickCount64();
       }
       next += std::chrono::microseconds(1'000'000 / fps_);
       std::this_thread::sleep_until(next);
@@ -327,7 +384,7 @@ class SrtSink final : public FeedSink {
     connected_ = false;
     if (running_.load()) {
       std::lock_guard<std::mutex> lock(stateMutex_);
-      if (problem_.empty()) problem_ = lastLine.empty() ? std::string("The SRT feed stopped. Retrying.") : "SRT: " + lastLine;
+      if (problem_.empty()) problem_ = "The SRT feed stopped. Retrying.";
       core::nativeLogf("[feeds] srt slot %d: %s\n", slot_, problem_.c_str());
     }
     return encoderMissing.load() ? Outcome::EncoderMissing : Outcome::Exited;
@@ -336,9 +393,12 @@ class SrtSink final : public FeedSink {
   SrtSettings settings_;
   int slot_;
   int fps_;
-  std::string ffmpeg_;
+  std::filesystem::path ffmpeg_;
   std::atomic<bool> running_{true};
   std::atomic<bool> connected_{false};
+  std::atomic<std::uint64_t> writeProgress_{0};
+  std::atomic<bool> usingNvenc_{false};
+  std::atomic<std::uint64_t> discarded_{0};
   std::thread supervisor_;
   std::mutex processMutex_;
   HANDLE process_ = nullptr;

@@ -17,6 +17,8 @@ class FeedSink {
   virtual void audio(const float* stereo, int frames) = 0;
   virtual int receivers() { return -1; }       // measured receivers, -1 = this transport cannot tell
   virtual std::string problem() { return {}; } // non-empty: failing, and why (operator-readable)
+  virtual std::string encoder() const { return {}; }
+  virtual std::uint64_t audioDiscarded() const { return 0; }
   virtual bool connected() { return false; }   // SRT: the caller reached Pro's listener
   virtual void setGuest(const std::string&, std::uint32_t) {}
 };

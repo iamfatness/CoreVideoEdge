@@ -3,6 +3,7 @@
 #include "TestHarness.h"
 
 #include "comms_core.h"
+#include "edge/CommsRelay.h"
 #include "comms/fake_talkback_sdk.h"
 #include "rpc/Json.h"
 
@@ -79,6 +80,26 @@ struct Rig {
 const Json& channel(const Json& state, int slot) { return state.get("channels")->asArray()[static_cast<size_t>(slot)]; }
 
 }  // namespace
+
+TEST(CommsCore, ADepartedRecipientOrLostRoleCannotLeaveAHoldOrLatchLive) {
+  for (int loss = 0; loss < 3; ++loss) {
+    Rig r;
+    r.bringUp();
+    r.core.Apply(ParseCommsCommand(R"({"cmd":"comms_latch","slot":0,"on":true})"), r.now);
+    r.core.Apply(ParseCommsCommand(R"({"cmd":"comms_key","slot":1,"on":true})"), r.now);
+    EXPECT_TRUE(r.bank.key(0) && r.bank.key(1));
+    auto original = r.in;
+    if (loss == 0) r.in.roster.erase(r.in.roster.begin());
+    if (loss == 1) r.in.host_or_cohost = false;
+    if (loss == 2) r.in.mic_blocked = "Virtual microphone lost";
+    r.tick();
+    EXPECT_FALSE(r.bank.key(0) || r.bank.key(1) || r.audio.talk);
+    r.in = original;
+    r.tick();
+    EXPECT_FALSE(r.bank.key(0) || r.bank.key(1) || r.audio.talk);
+    EXPECT_FALSE(channel(r.state(), 0).get("latched")->asBool(true));
+  }
+}
 
 TEST(CommsCore, ReportsWhyTalkbackIsUnavailable) {
   Rig r;
@@ -309,6 +330,21 @@ TEST(CommsCore, AHoldLeaseExpiresUnlessRefreshed) {
   r.tick(600);  // 1.2 s since the refresh
   EXPECT_FALSE(r.bank.key(1));
   EXPECT_TRUE(r.bank.key(2));  // unleased holds stay until released
+}
+
+TEST(CommsCore, ControlLossDropsLatchesAllCallAndHeldKeysBeforeDrain) {
+  Rig r;
+  r.bringUp();
+  r.core.Apply(ParseCommsCommand(R"({"cmd":"comms_key","slot":"all","on":true})"), r.now);
+  r.core.Apply(ParseCommsCommand(R"({"cmd":"comms_key","slot":1,"on":true})"), r.now);
+  r.core.Apply(ParseCommsCommand(R"({"cmd":"comms_latch","slot":9,"on":true})"), r.now);
+  EXPECT_TRUE(r.audio.talk);
+  for (const auto* line : corevideo::edge::kEndTransmission)
+    EXPECT_EQ(r.core.Apply(ParseCommsCommand(line), r.now), std::string());
+  EXPECT_EQ(r.bank.key_mask(), 0u);
+  EXPECT_FALSE(r.audio.talk);
+  r.tick(100);
+  EXPECT_EQ(r.bank.key_mask(), 0u);
 }
 
 TEST(CommsCore, ReleaseAllDropsHoldsButKeepsLatches) {

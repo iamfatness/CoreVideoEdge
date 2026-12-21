@@ -3,10 +3,10 @@
 // Live feeds of every routed slot to CoreVideo Pro (spec:
 // docs/superpowers/specs/2026-11-09-edge-to-pro-ndi-srt-design.md).
 //
-// One thread per routed slot reads the engine's main video region (latest
+// One supervised process per routed slot reads the engine's main video region (latest
 // frame, sequence-checked) and the guest's isolated audio ring (own cursor),
 // fills audio silence in real time while the guest is quiet, and hands both to
-// a sink (NDI today; SRT next). Health is measured: frames sent, frames the
+// a sink (NDI or SRT). Health is measured: frames sent, frames the
 // engine delivered that were not sent in time, receivers connected.
 
 #include "edge/FeedTargets.h"
@@ -14,6 +14,7 @@
 #include <atomic>
 #include <cstdint>
 #include <map>
+#include <filesystem>
 #include <memory>
 #include <mutex>
 #include <string>
@@ -39,11 +40,14 @@ struct FeedHealth {
   std::uint64_t audioSeconds = 0;
   int receivers = -1;          // NDI: connected receivers (-1 = not reported)
   bool connected = false;      // SRT: reached Pro's listener
+  std::string encoder;
+  std::uint64_t audioDiscarded = 0; // stereo sample frames lost to a full relay queue
   std::string error;
 };
 
 class FeedSender {
  public:
+  static int runChild(std::uintptr_t channel);
   FeedSender();
   ~FeedSender();
   FeedSender(const FeedSender&) = delete;
@@ -67,6 +71,7 @@ class FeedSender {
   FeedMode mode_ = FeedMode::Off;
   SrtSettings srt_;
   std::string nodeName_;
+  std::filesystem::path ffmpeg_;
   std::string shmPrefix_;
   std::string modeError_;
   std::vector<FeedSlotSpec> wanted_;

@@ -29,6 +29,7 @@ struct SrtSettings {
   std::string host;           // Pro's machine
   int basePort = 10000;       // Pro's default: SRT input n listens on 10000 + n - 1
   int latencyMs = 120;        // Pro's default
+  bool software = false;       // opt in to reserve GPU sessions for ISO writers
   std::string passphrase;     // empty = unencrypted; otherwise 10..79 chars (SRT rule)
 };
 
@@ -53,7 +54,16 @@ inline int srtPort(const SrtSettings& s, int slot) { return s.basePort + slot - 
 // Empty when valid, else the reason (operator-readable).
 inline std::string validateSrt(const SrtSettings& s) {
   if (s.host.empty()) return "Set Pro's address (the machine running CoreVideo Pro).";
-  if (s.basePort < 1024 || s.basePort + 7 > 65535) return "SRT base port must be 1024..65528.";
+  const auto& host = s.host;
+  const bool ipv6 = host.front() == '[' && host.back() == ']' && host.size() > 3;
+  if (host.size() > 253 || host == "." || host == "..") return "Enter the Pro hostname or IP address.";
+  for (size_t i = ipv6 ? 1 : 0; i < host.size() - (ipv6 ? 1 : 0); ++i) {
+    const unsigned char c = host[i];
+    if (ipv6 ? !(std::isxdigit(c) || c == ':' || c == '.')
+             : !(std::isalnum(c) || c == '-' || c == '.' || c == '_'))
+      return "Enter only the Pro hostname, IPv4 address or bracketed IPv6 address.";
+  }
+  if (s.basePort < 1024 || s.basePort > 65528) return "SRT base port must be 1024..65528.";
   if (s.latencyMs < 20 || s.latencyMs > 8000) return "SRT latency must be 20..8000 ms.";
   if (!s.passphrase.empty() && (s.passphrase.size() < 10 || s.passphrase.size() > 79))
     return "SRT passphrase must be 10 to 79 characters (or empty for none).";

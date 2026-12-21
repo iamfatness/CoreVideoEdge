@@ -6,7 +6,15 @@ using System.Text.Json.Nodes;
 
 namespace CoreVideoEdge;
 
-public sealed record EdgeCommandResult(bool Ok, string? Error);
+public sealed record RecoveryTake(string Directory, string Status, string? TakeId, string[]? Files,
+    long? LastEventMs, string? Warning, bool TemporaryManifest)
+{
+    public override string ToString() => $"{Status} · {Path.GetFileName(Directory)}";
+}
+
+public sealed record RecoveryListing(RecoveryTake[] Takes, int SkippedLocked, int Rejected, bool Truncated);
+
+public sealed record EdgeCommandResult(bool Ok, string? Error, RecoveryListing? Recovery = null, string? JobId = null, long? ElapsedMs = null);
 
 // Runs corevideo-edge.exe as a child process and speaks its JSON-line control
 // API (docs/PROTOCOL.md). The node owns all real work; this class only
@@ -14,11 +22,20 @@ public sealed record EdgeCommandResult(bool Ok, string? Error);
 public sealed class EdgeNodeClient : IAsyncDisposable
 {
     private readonly ConcurrentDictionary<string, TaskCompletionSource<EdgeCommandResult>> _pending = new();
-    private readonly object _writeLock = new();
+    private NodeInput? _input;
     private readonly string _logPath;
     private Process? _process;
     private StreamWriter? _log;
     private int _nextId;
+    private Task? _stdout, _stderr;
+    private volatile bool _closing;
+    private readonly object _logLock = new();
+
+    private void Log(string line)
+    {
+        try { lock (_logLock) _log?.WriteLine(line); }
+        catch (IOException) { } // diagnostic volume failure must not stop draining the pipes
+    }
 
     public EdgeNodeClient(string logPath) => _logPath = logPath;
 
@@ -46,6 +63,7 @@ public sealed class EdgeNodeClient : IAsyncDisposable
             RedirectStandardOutput = true,
             RedirectStandardError = true,
             CreateNoWindow = true,
+            StandardInputEncoding = new UTF8Encoding(false),
             StandardOutputEncoding = new UTF8Encoding(false),
             StandardErrorEncoding = new UTF8Encoding(false),
             WorkingDirectory = Path.GetDirectoryName(nodeExecutable)!,
@@ -56,37 +74,51 @@ public sealed class EdgeNodeClient : IAsyncDisposable
         _process = Process.Start(start) ?? throw new InvalidOperationException("Could not start corevideo-edge.exe.");
         _process.StandardInput.AutoFlush = true;
         _log.WriteLine($"--- {DateTime.Now:O} started {nodeExecutable} (fake={fakeEngine}) pid {_process.Id}");
-        _ = Task.Run(() => ReadStdout(_process));
-        _ = Task.Run(() => ReadStderr(_process));
+        var process = _process;
+        _input = new NodeInput(process.StandardInput, (id, error) =>
+        {
+            if (_pending.TryRemove(id, out var pending)) pending.TrySetResult(new(false, error));
+        });
+        _stdout = Task.Run(() => ReadStdout(process));
+        _stderr = Task.Run(() => ReadStderr(process));
     }
 
     public Task<EdgeCommandResult> SendAsync(string cmd, object? fields = null)
     {
         var process = _process;
-        if (process is null || process.HasExited)
+        if (_closing || process is null || process.HasExited)
             return Task.FromResult(new EdgeCommandResult(false, "The Edge node is not running."));
         var id = Interlocked.Increment(ref _nextId).ToString();
         var node = fields is null ? new JsonObject() : JsonSerializer.SerializeToNode(fields)!.AsObject();
         node["cmd"] = cmd;
         node["id"] = id;
+        var line = node.ToJsonString();
+        if (Encoding.UTF8.GetByteCount(line) > 65535)
+            return Task.FromResult(new EdgeCommandResult(false, "Command exceeds the node input limit."));
+        bool key = cmd is "comms-key" or "comms-latch" or "comms-tone";
+        bool transmit = key && node["on"] is JsonValue value && value.TryGetValue<bool>(out var on) && on;
+        bool release = cmd == "comms-release-all" || (key && !transmit);
         var tcs = new TaskCompletionSource<EdgeCommandResult>(TaskCreationOptions.RunContinuationsAsynchronously);
         _pending[id] = tcs;
-        try
-        {
-            lock (_writeLock) process.StandardInput.WriteLine(node.ToJsonString());
-        }
-        catch (Exception ex)
+        bool stop = cmd == "record-stop" && node["expectedTakeId"] is not null;
+        if (_input?.Post(id, line, release, transmit, stop) != true)
         {
             _pending.TryRemove(id, out _);
-            return Task.FromResult(new EdgeCommandResult(false, $"Could not reach the Edge node: {ex.Message}"));
+            return Task.FromResult(new EdgeCommandResult(false, "Node input unavailable. Check the current state."));
         }
         // Commands are answered within the node's loop; record-stop finalizes
         // files (bounded) and join starts the engine, so allow generous time.
-        _ = Task.Delay(TimeSpan.FromSeconds(90)).ContinueWith(_ =>
+        return AwaitReply(id, cmd, tcs.Task);
+    }
+
+    private async Task<EdgeCommandResult> AwaitReply(string id, string cmd, Task<EdgeCommandResult> task)
+    {
+        try { return await task.WaitAsync(TimeSpan.FromSeconds(90)).ConfigureAwait(false); }
+        catch (TimeoutException)
         {
-            if (_pending.TryRemove(id, out var late)) late.TrySetResult(new EdgeCommandResult(false, $"No answer from the Edge node to '{cmd}'."));
-        });
-        return tcs.Task;
+            _pending.TryRemove(id, out _);
+            return new(false, $"No answer from the Edge node to '{cmd}'. Status unknown.");
+        }
     }
 
     private void ReadStdout(Process process)
@@ -113,21 +145,35 @@ public sealed class EdgeNodeClient : IAsyncDisposable
                     {
                         var ok = root.TryGetProperty("ok", out var okElement) && okElement.ValueKind == JsonValueKind.True;
                         var error = root.TryGetProperty("error", out var e) ? e.GetString() : null;
-                        tcs.TrySetResult(new EdgeCommandResult(ok, error));
+                        try
+                        {
+                            var listing = root.TryGetProperty("recovery", out var catalog)
+                                ? catalog.Deserialize<RecoveryListing>(JsonSerializerOptions.Web) : null;
+                            var jobId = root.TryGetProperty("jobId", out var job) && job.ValueKind == JsonValueKind.String
+                                ? job.GetString() : null;
+                            long? elapsedMs = root.TryGetProperty("elapsedMs", out var offset) && offset.ValueKind == JsonValueKind.Number &&
+                                offset.TryGetInt64(out var ms) && ms >= 0 ? ms : null;
+                            tcs.TrySetResult(new EdgeCommandResult(ok, error, listing, jobId, elapsedMs));
+                        }
+                        catch (JsonException)
+                        {
+                            tcs.TrySetResult(new(false, "Invalid recovery response."));
+                        }
                     }
                 }
                 catch (JsonException)
                 {
-                    _log?.WriteLine($"[app] unparseable node output: {line}");
+                    Log("[app] Unparseable node output omitted.");
                 }
             }
         }
         finally
         {
+            _ = _input?.CloseAsync();
             foreach (var pending in _pending.Values) pending.TrySetResult(new EdgeCommandResult(false, "The Edge node exited."));
             _pending.Clear();
             var code = process.HasExited ? process.ExitCode.ToString() : "?";
-            _log?.WriteLine($"--- {DateTime.Now:O} node exited ({code})");
+            Log($"--- {DateTime.Now:O} node exited ({code})");
             Exited?.Invoke($"The Edge node exited (code {code}). See {_logPath}.");
         }
     }
@@ -135,7 +181,7 @@ public sealed class EdgeNodeClient : IAsyncDisposable
     private void ReadStderr(Process process)
     {
         string? line;
-        while ((line = process.StandardError.ReadLine()) is not null) _log?.WriteLine(line);
+        while ((line = process.StandardError.ReadLine()) is not null) Log(line);
     }
 
     private void RotateLog()
@@ -152,26 +198,44 @@ public sealed class EdgeNodeClient : IAsyncDisposable
         }
     }
 
-    public async ValueTask DisposeAsync()
+    // Invoked only by the explicit second confirmation in the shutdown dialog.
+    public bool EmergencyExit()
     {
         var process = _process;
-        _process = null;
-        if (process is not null && !process.HasExited)
+        if (!_closing || process is null) return false;
+        try
         {
-            try
-            {
-                lock (_writeLock) process.StandardInput.WriteLine("{\"cmd\":\"quit\"}");
-                process.StandardInput.Close();
-                using var cts = new CancellationTokenSource(TimeSpan.FromSeconds(20));
-                await process.WaitForExitAsync(cts.Token).ConfigureAwait(false);
-            }
-            catch (Exception)
-            {
-                if (!process.HasExited) process.Kill(entireProcessTree: true);
-            }
+            if (process.HasExited) return false;
+            process.Kill(entireProcessTree: true);
+            return true;
         }
-        process?.Dispose();
-        _log?.Dispose();
-        _log = null;
+        catch (Exception ex) when (ex is InvalidOperationException or System.ComponentModel.Win32Exception)
+        {
+            return false;
+        }
+    }
+
+    public async ValueTask DisposeAsync()
+    {
+        _closing = true;
+        var process = _process;
+        if (process is not null)
+        {
+            if (_input is not null) await _input.CloseAsync().ConfigureAwait(false);
+            if (!process.HasExited)
+            {
+                // Keep both readers alive for the terminal state, even on an old
+                // node which may still be saving. Never kill on a timer.
+                await process.WaitForExitAsync().ConfigureAwait(false);
+            }
+            await Task.WhenAll(_stdout ?? Task.CompletedTask, _stderr ?? Task.CompletedTask).ConfigureAwait(false);
+            _process = null;
+            process.Dispose();
+        }
+        lock (_logLock)
+        {
+            _log?.Dispose();
+            _log = null;
+        }
     }
 }

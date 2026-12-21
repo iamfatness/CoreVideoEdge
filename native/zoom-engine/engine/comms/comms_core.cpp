@@ -156,6 +156,20 @@ std::string CommsCore::NameOf(unsigned int uid) const {
 void CommsCore::Tick(const CommsInputs& in) {
   const bool was_available = available_;
   const std::string was_reason = reason_;
+  // A former recipient may be replaced before periodic housekeeping.
+  // Drop all transmit intent before a vacated channel can be reassigned.
+  for (const auto& member : in_.roster) {
+    if (in.in_meeting && std::any_of(in.roster.begin(), in.roster.end(), [&](const auto& m) {
+          return m.user_id == member.user_id && m.supports_talkback == member.supports_talkback;
+        })) continue;
+    latch_mask_ = hold_mask_ = 0;
+    hold_all_ = false;
+    for (auto& lease : hold_until_ms_) lease = 0;
+    for (auto it = intent_.begin(); it != intent_.end();)
+      it = it->second == member.user_id ? intent_.erase(it) : std::next(it);
+    auto_assigned_.erase(member.user_id);
+    ApplyKeys();
+  }
   in_ = in;
   if (!in_.in_meeting) in_.roster.clear();  // nobody is "here" outside a meeting
 
@@ -215,6 +229,12 @@ void CommsCore::Tick(const CommsInputs& in) {
     }
   } else {
     available_ = false;
+  }
+  if (!available_ && was_available) {
+    latch_mask_ = hold_mask_ = 0;
+    hold_all_ = false;
+    for (auto& lease : hold_until_ms_) lease = 0;
+    ApplyKeys();
   }
   if (available_ != was_available || (!available_ && reason_ != was_reason)) {
     if (available_) Log("talkback available");

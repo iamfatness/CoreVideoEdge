@@ -20,10 +20,10 @@ public static class Format
     public static string Bytes(long bytes)
     {
         const double K = 1024;
-        if (bytes >= K * K * K * K) return (bytes / (K * K * K * K)).ToString("0.0", Inv) + " TB";
-        if (bytes >= K * K * K) return (bytes / (K * K * K)).ToString(bytes >= 100 * K * K * K ? "0" : "0.0", Inv) + " GB";
-        if (bytes >= K * K) return (bytes / (K * K)).ToString("0", Inv) + " MB";
-        if (bytes >= K) return (bytes / K).ToString("0", Inv) + " KB";
+        if (bytes >= K * K * K * K) return (bytes / (K * K * K * K)).ToString("0.0", Inv) + " TiB";
+        if (bytes >= K * K * K) return (bytes / (K * K * K)).ToString(bytes >= 100 * K * K * K ? "0" : "0.0", Inv) + " GiB";
+        if (bytes >= K * K) return (bytes / (K * K)).ToString("0", Inv) + " MiB";
+        if (bytes >= K) return (bytes / K).ToString("0", Inv) + " KiB";
         return bytes.ToString(Inv) + " B";
     }
 

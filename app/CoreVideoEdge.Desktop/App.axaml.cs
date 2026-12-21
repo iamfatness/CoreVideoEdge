@@ -40,6 +40,11 @@ public partial class App : Application
             JoinWithoutSignIn = launch.Fake || NodeHasJoinTokens(),
         };
         var vm = new MainViewModel(new EdgeNodeChannel(client), account, shell, new SystemClock(), options);
+        vm.Record.SavePlan = (minutes, reserve) =>
+        {
+            try { EdgeSettings.Update(configPath, plannedMinutes: minutes, reserveBytes: reserve); }
+            catch (Exception ex) { vm.ReportError(ex.Message); }
+        };
         vm.Record.SaveSettings = (folder, prefix) =>
         {
             try { EdgeSettings.Update(configPath, folder, prefix); }
@@ -51,14 +56,18 @@ public partial class App : Application
             var startFolder = start is null ? null : await window.StorageProvider.TryGetFolderFromPathAsync(start);
             var picked = await window.StorageProvider.OpenFolderPickerAsync(new FolderPickerOpenOptions
             {
-                Title = "Choose the ISO record folder",
+                Title = "Choose a folder",
                 AllowMultiple = false,
                 SuggestedStartLocation = startFolder,
             });
             return picked.Count > 0 ? picked[0].TryGetLocalPath() : null;
         };
 
-        client.StateChanged += state => Dispatcher.UIThread.Post(() => vm.Apply(state));
+        client.StateChanged += state => Dispatcher.UIThread.Post(() =>
+        {
+            if (window.ShuttingDown) window.ShowProgress(state);
+            else vm.Apply(state);
+        });
         client.Exited += message => Dispatcher.UIThread.Post(() => { if (!window.ShuttingDown) vm.NodeExited(message); });
         var closing = new CancellationTokenSource();
         window.Opened += async (_, _) =>
@@ -82,10 +91,12 @@ public partial class App : Application
             });
             poll.Start();
         };
+        window.EmergencyExit = client.EmergencyExit;
         window.ShutdownNode = async () =>
         {
             closing.Cancel();
             await client.DisposeAsync();
+            return client.Current;
         };
         return window;
     }

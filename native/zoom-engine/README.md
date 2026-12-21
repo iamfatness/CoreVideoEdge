@@ -137,6 +137,8 @@ differ between the apps; only the Comms hooks (delta 7) must match.
    `COREVIDEO_FAKE_ROOM_MOVE_AT_MS=T` moves the fake into a breakout room T ms
    after the first join and back after `COREVIDEO_FAKE_ROOM_MOVE_MS` (default
    4000), reporting the SDK's meeting_status sequence. Default off.
+   The optional fake-engine log records time since the last slate and
+   pending burst count when a move discards the synthetic media bindings.
 
 5. **Subscribe outcome lines** (`fake/fake-engine.cpp`). Each video `subscribe`
    emits `{"cmd":"debug","stage":"video_subscribe",...,"code":0,"resolution":N}`
@@ -256,6 +258,14 @@ differ between the apps; only the Comms hooks (delta 7) must match.
    `COREVIDEO_FAKE_COMMS_ROLE=attendee` and
    `COREVIDEO_FAKE_COMMS_UNSUPPORTED=1` exercise the unavailable states.
    comms_* lines are routed before the substring dispatch, as in delta 7.
+
+9. **Audio arrival stamp** (both real and fake producers). Use the 16-bit
+   reserved word in each PCM ring slot for the producer's local steady clock
+   in milliseconds modulo 65,535 plus one. Zero keeps the legacy read-time
+   estimate. The writer uses only recent values, up to two seconds behind
+   its own read clock. The stamp does not change slot size, sequence,
+   binding generation or the PCM payload. It is not a sender timestamp.
+   Never compare it across machines.
 
 Otherwise the fake engine is unmodified. Edge launches it with
 `COREVIDEO_FAKE_ENGINE_AUTOSUBSCRIBE=0` so it never streams a participant Edge

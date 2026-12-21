@@ -109,16 +109,17 @@ bool ZoomEngineProcessClient::start(const ZoomEngineProcessOptions& options) {
                                                   : options.instanceToken;
 
 #if defined(_WIN32)
-  STARTUPINFOA startupInfo{};
+  STARTUPINFOW startupInfo{};
   startupInfo.cb = sizeof(startupInfo);
   PROCESS_INFORMATION processInfo{};
-  std::string commandLine = "\"" + options.executablePath + "\"";
+  const std::filesystem::path executable(std::u8string(options.executablePath.begin(), options.executablePath.end()));
+  std::wstring commandLine = L"\"" + executable.wstring() + L"\"";
   if (!instanceToken_.empty()) {
-    commandLine += " --ipc-token " + instanceToken_;
+    commandLine += L" --ipc-token " + std::wstring(instanceToken_.begin(), instanceToken_.end());
   }
-  const std::string workingDirectory = std::filesystem::path(options.executablePath).parent_path().string();
-  const BOOL created = CreateProcessA(
-      options.executablePath.c_str(),
+  const auto workingDirectory = executable.parent_path();
+  const BOOL created = CreateProcessW(
+      executable.c_str(),
       commandLine.data(),
       nullptr,
       nullptr,
@@ -129,7 +130,7 @@ bool ZoomEngineProcessClient::start(const ZoomEngineProcessOptions& options) {
       &startupInfo,
       &processInfo);
   if (!created) {
-    setError(windowsError("CreateProcessA"));
+    setError(windowsError("CreateProcessW"));
     return false;
   }
 

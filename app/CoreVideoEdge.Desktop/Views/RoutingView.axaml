@@ -15,19 +15,25 @@
           <TextBlock Classes="mono" Text="{Binding SubscribedText}" VerticalAlignment="Center" AutomationProperties.Name="{Binding SubscribedText}" />
           <TextBlock Classes="mono" Text="{Binding IsoText}" VerticalAlignment="Center" AutomationProperties.Name="{Binding IsoText}" />
         </StackPanel>
-        <StackPanel Orientation="Horizontal" Spacing="12" IsVisible="{Binding !NotJoined}">
+        <WrapPanel Orientation="Horizontal" IsVisible="{Binding !NotJoined}">
           <Border Classes="segtrack" AutomationProperties.Name="Participant filter">
             <StackPanel Orientation="Horizontal" Spacing="2">
               <Button Classes="segment" Classes.active="{Binding VideoOnOnly}" Content="{Binding VideoOnLabel}" Command="{Binding ShowVideoOnCommand}" />
               <Button Classes="segment" Classes.active="{Binding ShowAll}" Content="{Binding AllLabel}" Command="{Binding ShowAllCommand}" />
             </StackPanel>
           </Border>
-          <Grid Width="180">
+          <Grid Width="180" Margin="12,2">
             <TextBox Text="{Binding Search}" Watermark="Search participants" Padding="32,8,10,8" AutomationProperties.Name="Search participants" />
             <c:Icon Data="{StaticResource IconSearch}" Foreground="{StaticResource Text2Brush}" Margin="10,0,0,0"
                     HorizontalAlignment="Left" VerticalAlignment="Center" IsHitTestVisible="False" />
           </Grid>
-          <StackPanel Orientation="Horizontal" Spacing="8" VerticalAlignment="Center">
+          <Border Classes="segtrack" IsVisible="{Binding Narrow}" Margin="0,2,12,2" AutomationProperties.Name="Band">
+            <StackPanel Orientation="Horizontal" Spacing="2">
+              <Button Classes="segment" Classes.active="{Binding ShowSubscribeBand}" Content="Subscribe" Command="{Binding ShowSubscribeBandCommand}" />
+              <Button Classes="segment" Classes.active="{Binding ShowIsoBand}" Content="ISO" Command="{Binding ShowIsoBandCommand}" />
+            </StackPanel>
+          </Border>
+          <StackPanel Orientation="Horizontal" Spacing="8" VerticalAlignment="Center" Margin="0,2">
             <TextBlock Classes="label" Text="Zoom feed" VerticalAlignment="Center" />
             <Border Classes="segtrack" AutomationProperties.Name="Zoom feed resolution for new routes"
                     ToolTip.Tip="The resolution new routes ask Zoom for. Change a routed guest's feed on their row.">
@@ -47,13 +53,7 @@
               </StackPanel>
             </Border>
           </StackPanel>
-          <Border Classes="segtrack" IsVisible="{Binding Narrow}" AutomationProperties.Name="Band">
-            <StackPanel Orientation="Horizontal" Spacing="2">
-              <Button Classes="segment" Classes.active="{Binding ShowSubscribeBand}" Content="Subscribe" Command="{Binding ShowSubscribeBandCommand}" />
-              <Button Classes="segment" Classes.active="{Binding ShowIsoBand}" Content="ISO" Command="{Binding ShowIsoBandCommand}" />
-            </StackPanel>
-          </Border>
-        </StackPanel>
+        </WrapPanel>
       </DockPanel>
     </Border>
 
@@ -65,7 +65,9 @@
           <!-- Send to Pro -->
           <Border DockPanel.Dock="Bottom" BorderBrush="{StaticResource HairlineBrush}" BorderThickness="0,1,0,0" Padding="16"
                   IsVisible="{Binding Feeds.Visible}">
-            <v:FeedsView DataContext="{Binding Feeds}" />
+            <ScrollViewer MaxHeight="440">
+              <v:FeedsView DataContext="{Binding Feeds}" />
+            </ScrollViewer>
           </Border>
 
           <TextBlock DockPanel.Dock="Top" Classes="label" Text="Participants" Margin="16,12,16,4" IsVisible="{Binding MatrixVisible}" />
@@ -97,8 +99,35 @@
       <!-- narrow windows: no left column, so Send to Pro sits above the matrix -->
       <Border DockPanel.Dock="Top" x:Name="TopFeeds" IsVisible="False" Background="{StaticResource PanelBrush}"
               BorderBrush="{StaticResource HairlineBrush}" BorderThickness="0,0,0,1" Padding="16,12">
-        <v:FeedsView DataContext="{Binding Feeds}" MaxWidth="560" HorizontalAlignment="Left" />
+        <ScrollViewer MaxHeight="180">
+          <v:FeedsView DataContext="{Binding Feeds}" MaxWidth="560" HorizontalAlignment="Left" />
+        </ScrollViewer>
       </Border>
+      <ScrollViewer DockPanel.Dock="Top" MaxHeight="210" Margin="16,8,16,0" IsVisible="{Binding HasDeparted}">
+        <StackPanel Spacing="6">
+          <TextBlock Text="Verify each guest before resuming. Cancel keeps the gap open. A different guest needs a new take."
+                     TextWrapping="Wrap" Foreground="{StaticResource WarnBrush}" />
+          <ItemsControl ItemsSource="{Binding HeldSlots}">
+            <ItemsControl.ItemTemplate>
+              <DataTemplate x:DataType="vm:HeldSlotViewModel">
+                <WrapPanel Margin="0,2">
+                  <StackPanel Width="186" VerticalAlignment="Center" Margin="0,0,8,0">
+                    <TextBlock Text="{Binding Previous}" ToolTip.Tip="{Binding Previous}" TextTrimming="CharacterEllipsis" />
+                    <TextBlock Text="{Binding Gap}" Classes="secondary" FontSize="12" />
+                  </StackPanel>
+                  <ComboBox IsVisible="{Binding ShowConfirmation}" ItemsSource="{Binding Choices}"
+                            SelectedItem="{Binding Candidate, Mode=TwoWay}" PlaceholderText="Choose returning guest"
+                            Width="212" Margin="0,0,8,0" AutomationProperties.Name="{Binding Previous}" />
+                  <Button IsVisible="{Binding ShowConfirmation}" Content="Confirm returning guest" Command="{Binding ConfirmCommand}" />
+                  <Button IsVisible="{Binding ShowConfirmation}" Classes="ghost" Content="Cancel" Command="{Binding CancelCommand}" />
+                  <Button Classes="link" IsVisible="{Binding CanFree}" Content="Free the slot" CommandParameter="{Binding Slot}"
+                          Command="{Binding $parent[UserControl].((vm:RoutingViewModel)DataContext).FreeSlotCommand}" />
+                </WrapPanel>
+              </DataTemplate>
+            </ItemsControl.ItemTemplate>
+          </ItemsControl>
+        </StackPanel>
+      </ScrollViewer>
       <Grid x:Name="MatrixHost" Margin="16,12,16,16">
         <!-- empty: not joined -->
         <Panel IsVisible="{Binding NotJoined}" VerticalAlignment="Top" MaxWidth="520" HorizontalAlignment="Left" Margin="0,12,0,0">
@@ -136,25 +165,6 @@
         <TextBlock IsVisible="{Binding NoSearchMatch}" Classes="secondary" Text="No participant matches the search." Margin="0,24,0,0" />
 
         <DockPanel IsVisible="{Binding MatrixVisible}">
-          <!-- departed guests: slot held for a rejoin -->
-          <ItemsControl DockPanel.Dock="Top" ItemsSource="{Binding Departed}" IsVisible="{Binding HasDeparted}" Margin="0,0,0,8">
-            <ItemsControl.ItemTemplate>
-              <DataTemplate x:DataType="core:EdgeSubscription">
-                <StackPanel Orientation="Horizontal" Spacing="8" Margin="0,2">
-                  <c:Icon Data="{StaticResource IconAlertTriangle}" Foreground="{StaticResource WarnBrush}" VerticalAlignment="Center" />
-                  <TextBlock VerticalAlignment="Center">
-                    <Run Text="{Binding Name}" FontWeight="Medium" />
-                    <Run Text=" left the meeting. Slot " Foreground="{StaticResource Text2Brush}" />
-                    <Run Text="{Binding Slot, StringFormat='S{0}'}" FontFamily="{StaticResource MonoFont}" />
-                    <Run Text=" is held for their return." Foreground="{StaticResource Text2Brush}" />
-                  </TextBlock>
-                  <Button Classes="link" Content="Free the slot" CommandParameter="{Binding Slot}"
-                          Command="{Binding $parent[UserControl].((vm:RoutingViewModel)DataContext).FreeSlotCommand}" />
-                </StackPanel>
-              </DataTemplate>
-            </ItemsControl.ItemTemplate>
-          </ItemsControl>
-
           <!-- sticky header row -->
           <Grid DockPanel.Dock="Top" Height="44" ColumnDefinitions="340,Auto,16,Auto">
             <TextBlock Grid.Column="0" Classes="label" Text="Participant" VerticalAlignment="Bottom" Margin="0,0,0,6" />

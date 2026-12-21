@@ -1,6 +1,9 @@
 #include "TestHarness.h"
 
 #include "edge/FeedTargets.h"
+#include "edge/SrtFeedSink.h"
+#include <cstdlib>
+#include <fstream>
 
 using namespace corevideo::edge;
 
@@ -34,6 +37,21 @@ TEST(FeedTargets, PassphraseIsValidatedAndNeverShownInState) {
   EXPECT_TRUE(srtUrl(s, 1, false).find("passphrase=correct-horse-battery") != std::string::npos);
 }
 
+TEST(FeedTargets, SrtHostIsAnAddressWithoutUrlOptions) {
+  SrtSettings settings;
+  for (auto host : {"pro.local", "192.0.2.5", "[::1]"}) {
+    settings.host = host;
+    EXPECT_TRUE(validateSrt(settings).empty());
+  }
+  for (auto host : {"pro.local:10000", "pro.local?option", "https://example.invalid", "bad host", "user@host"}) {
+    settings.host = host;
+    EXPECT_FALSE(validateSrt(settings).empty());
+  }
+  settings.host = "pro";
+  settings.basePort = 2147483647;
+  EXPECT_FALSE(validateSrt(settings).empty());
+}
+
 TEST(FeedTargets, SrtNeedsProsAddress) {
   SrtSettings s;
   EXPECT_FALSE(validateSrt(s).empty());
@@ -41,3 +59,25 @@ TEST(FeedTargets, SrtNeedsProsAddress) {
   EXPECT_TRUE(parseFeedMode("ndi", m) && m == FeedMode::Ndi);
   EXPECT_FALSE(parseFeedMode("rtmp", m));
 }
+
+#if defined(_WIN32)
+TEST(FeedTargets, ExplicitFfmpegFolderCannotFallBackToAnotherTool) {
+  const auto* previous = _wgetenv(L"COREVIDEO_FFMPEG_DIR");
+  const std::wstring saved = previous ? previous : L"";
+  const auto dir = std::filesystem::current_path() / L"relay-tool-fixture";
+  const auto file = dir / L"ffmpeg.exe";
+  if (!std::filesystem::create_directory(dir)) { EXPECT_TRUE(false); return; }
+  std::ofstream(file) << "fixture";
+  _wputenv_s(L"COREVIDEO_FFMPEG_DIR", L"relay-tool-fixture");
+  const bool refusedRelative = findFfmpeg().empty();
+  _wputenv_s(L"COREVIDEO_FFMPEG_DIR", dir.c_str());
+  const bool acceptedAbsolute = findFfmpeg() == std::filesystem::canonical(file);
+  std::filesystem::remove(file);
+  const bool refusedMissing = findFfmpeg().empty();
+  _wputenv_s(L"COREVIDEO_FFMPEG_DIR", saved.c_str());
+  std::filesystem::remove(dir);
+  EXPECT_TRUE(refusedRelative);
+  EXPECT_TRUE(acceptedAbsolute);
+  EXPECT_TRUE(refusedMissing);
+}
+#endif

@@ -161,7 +161,7 @@ TEST(IsoMp4Writer, VideoWithAStalledAudioTrackIsBoundedNotBuffered) {
   std::fprintf(stderr, "  backlogPeak=%lld dropped=%lld frames=%lld\n",
                static_cast<long long>(writer.videoBacklogPeak()), static_cast<long long>(writer.videoDropped()),
                static_cast<long long>(writer.videoFrames()));
-  EXPECT_TRUE(writer.videoBacklogPeak() <= settings.maxVideoBacklog + 2);
+  EXPECT_TRUE(writer.videoBacklogPeak() <= settings.maxVideoBacklog);
   EXPECT_TRUE(writer.videoDropped() > 0);  // the muxer really does hold video for audio
   EXPECT_TRUE(writer.finalize(100'000'000, error));
 }
@@ -218,7 +218,7 @@ TEST(IsoMp4Writer, ConstantThirtyFromAnIrregularSourceIsOnTheGrid) {
   // The 1 s stall is filled either as stall repeats or, if the encoder was
   // briefly backed up, by the final grid fill: either way the grid is complete.
   EXPECT_EQ(writer.videoFrames() + writer.cadenceRepeats() + writer.heldRepeats() + writer.prerollFrames(), std::int64_t{120});
-  // 4 s at 30 fps = 120 samples (+-1 at the edges), all of them on the grid.
+  // The file must contain exactly the same 120 samples as the writer counted.
   const auto out = run("ffprobe -v error -select_streams v -count_packets -show_entries stream=nb_read_packets,r_frame_rate,avg_frame_rate "
                        "-of compact \"" + path.string() + "\" 2>&1");
   if (out.find("not recognized") != std::string::npos || out.empty()) return;
@@ -226,8 +226,77 @@ TEST(IsoMp4Writer, ConstantThirtyFromAnIrregularSourceIsOnTheGrid) {
   const auto at = out.find("nb_read_packets=");
   ASSERT_TRUE(at != std::string::npos);
   const int packets = std::atoi(out.c_str() + at + 16);
-  EXPECT_TRUE(packets >= 119 && packets <= 121);
+  EXPECT_EQ(packets, 120);
   EXPECT_TRUE(out.find("avg_frame_rate=30/1") != std::string::npos || out.find("r_frame_rate=30/1") != std::string::npos);
+}
+
+TEST(IsoMp4Writer, GridHeartbeatSubmitsSmallGroupsDuringCameraGaps) {
+  MfScope mf;
+  IsoWriterSettings settings;
+  EXPECT_EQ(settings.holdInterval100ns(), 10'000'000);
+  settings.hardwareEncode = false;
+  settings.width = 640;
+  settings.height = 360;
+  for (int fps : {30, 60}) {
+    settings.constantFps = fps;
+    IsoMp4Writer writer;
+    std::string error;
+    const auto path = testDir() / ("writer-gap-" + std::to_string(fps) + ".mp4");
+    ASSERT_TRUE(writer.open(path, settings, error));
+    const auto interval = settings.holdInterval100ns();
+    ASSERT_TRUE(interval == 1'000'000);
+    for (int beat = 1; beat <= 10; ++beat) {
+      const auto previous = writer.heldRepeats() + writer.prerollFrames();
+      ASSERT_TRUE(writer.writeSilence(4800, error));
+      ASSERT_TRUE(writer.repeatHeldVideo(beat * interval, error));
+      const auto sent = writer.heldRepeats() + writer.prerollFrames();
+      EXPECT_TRUE(sent > previous && sent - previous <= fps / 10);
+    }
+    ASSERT_TRUE(writer.finalize(10'000'000, error));
+    EXPECT_EQ(writer.heldRepeats() + writer.prerollFrames(), std::int64_t{fps});
+    EXPECT_EQ(writer.videoEnd100ns(), writer.audioEnd100ns());
+  }
+}
+
+TEST(IsoMp4Writer, LateCameraAndFinalGridRespectTheBacklogLimit) {
+  MfScope mf;
+  IsoWriterSettings settings;
+  settings.width = 640;
+  settings.height = 360;
+  settings.hardwareEncode = false;
+  settings.constantFps = 30;
+  settings.maxVideoBacklog = 30;
+  IsoMp4Writer writer;
+  std::string error;
+  ASSERT_TRUE(writer.open(testDir() / "writer-gap-limit.mp4", settings, error));
+  std::vector<std::uint8_t> frame(640 * 360 * 3 / 2, 128);
+  // No audio yet. One late arrival must not submit four seconds at once.
+  ASSERT_TRUE(writer.writeVideo(frame.data(), 39'666'667, error));
+  EXPECT_TRUE(writer.videoBacklogPeak() <= settings.maxVideoBacklog);
+  ASSERT_TRUE(writer.finalize(40'000'000, error));
+  EXPECT_TRUE(writer.videoBacklogPeak() <= settings.maxVideoBacklog);
+  EXPECT_EQ(writer.videoFrames() + writer.videoDropped(), std::int64_t{1});
+  EXPECT_EQ(writer.videoFrames() + writer.cadenceRepeats() + writer.prerollFrames(), std::int64_t{120});
+  EXPECT_EQ(writer.videoEnd100ns(), writer.audioEnd100ns());
+}
+
+TEST(IsoMp4Writer, OffGridStopFinishesAWholeFrameAtBothConstantRates) {
+  MfScope mf;
+  for (int fps : {30, 60}) {
+    IsoMp4Writer writer;
+    IsoWriterSettings settings;
+    settings.hardwareEncode = false;
+    settings.width = 640;
+    settings.height = 360;
+    settings.constantFps = fps;
+    std::string error;
+    const auto path = testDir() / ("writer-tail-" + std::to_string(fps) + ".mp4");
+    ASSERT_TRUE(writer.open(path, settings, error));
+    ASSERT_TRUE(writer.writeSilence(48000, error));
+    ASSERT_TRUE(writer.finalize(10'040'000, error));
+    EXPECT_EQ(writer.videoEnd100ns(), (fps + 1) * 10'000'000LL / fps);
+    EXPECT_EQ(writer.audioEnd100ns(), writer.videoEnd100ns());
+  }
 }
 
 TEST(IsoMp4Writer, A720pRecordFormatWritesA720pFile) {
