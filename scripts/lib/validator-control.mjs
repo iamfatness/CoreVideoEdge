@@ -70,11 +70,12 @@ export class Control {
 
   async sleep(ms) {
     const end = performance.now() + ms;
-    while (performance.now() < end) {
+    for (;;) {
       this.assertHealthy();
-      await delay(Math.min(100, end - performance.now()));
+      const remaining = end - performance.now();
+      if (remaining <= 0) return;
+      await delay(Math.min(100, Math.ceil(remaining)));
     }
-    this.assertHealthy();
   }
 }
 

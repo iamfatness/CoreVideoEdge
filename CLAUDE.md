@@ -7,6 +7,7 @@ file in the same change as any substantive work.
 
 - See `docs/WRITER-ISOLATION.md` for the fake-only writer experiment.
   Use `scripts/build-stall-lab.ps1` in its separate build directories.
+  Measure the memory cost of all helpers together during qualification.
   Keep the fault harness and all lab executables out of the release.
 
 - Track test evidence and unresolved release gates in

@@ -50,3 +50,19 @@ Use anonymous, versioned fixed-size shared memory with a single explicitly inher
 In an initial isolated 65 s downstream delay, S1 and S3 closed 74 ms after stop and decoded to 3.54 s. S2 was marked failed at 30 s. Its partial file decoded to 3.07 s. With a video stall the affected file decoded to 1.02 s while the other two reached 3.52 s. Partial duration is evidence for a recovery attempt only.
 
 The prototype deliberately keeps the old synchronous controller for comparison. The state request behind stop still waited 29.78 s in the downstream test. Before promotion require asynchronous command and volume handling, independent shutdown supervision, a take generation on events, open cancellation and a journal that preserves incomplete artifacts. Require confirmation of release before reusing resources. Measure actual worker and GPU load on the deployment host and repeat with relay and Comms. Do not distribute either lab executable.
+
+## Eight-writer comparison
+
+Single 65 s synthetic 1080p30 runs on the Windows 11 host in the [qualification log](RECORDING-PROGRESS.md). All eight slots used hardware encoding in each run. All 16 files decoded, with zero reported video loss, encoder drops or lost audio packets.
+
+| Measurement | In process | Isolated |
+|---|---:|---:|
+| Start command | 1,043 ms | 3,697 ms |
+| Stop command | 208 ms | 165 ms |
+| Node peak private bytes | 735.6 MiB | 6.8 MiB |
+| Sum of eight helper peaks | N/A | 1,048.7 MiB |
+| Worst observed ring drain | 7.0 ms | 6.8 ms |
+| Worst observed gap | 11.2 ms | 11.9 ms |
+| Video endpoint spread | 3.8 ms | 2.3 ms |
+
+The sum of sampled peaks is a conservative comparison, not a simultaneous measurement. In-process drain and gap maxima came from 93 periodic diagnostic lines. Isolated maxima cover each worker's lifetime. Plan for extra memory and parallelize open behind the all-ready barrier. The isolated start blocked an unrelated state request for 3,198 ms. Keep the controller deadline gate open.
