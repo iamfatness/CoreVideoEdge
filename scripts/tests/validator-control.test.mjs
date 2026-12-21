@@ -5,7 +5,25 @@ import { roomMoveTime, compareSlates, flashDetector, flashPictures } from '../li
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { spawn } from 'node:child_process';
-import { Control, DiagnosticTail, runTool } from '../lib/validator-control.mjs';
+import { Control, DiagnosticTail, runTool, scanReleasedTake } from '../lib/validator-control.mjs';
+
+test('post-crash scans retry only one explicit lock and preserve missing and rejected results', async () => {
+  const locked = {ok:true, recovery:{takes:[], skippedLocked:1, rejected:0, truncated:false}};
+  const found = {ok:true, recovery:{takes:[{status:'incomplete'}], skippedLocked:0, rejected:0}};
+  const replies = [locked, locked, found];
+  let waits = 0;
+  const client = {send:async () => replies.shift() ?? locked, sleep:async () => { ++waits; }};
+  assert.equal(await scanReleasedTake(client, 'fixture'), found);
+  assert.equal(waits, 2);
+  for (const change of [{skippedLocked:0}, {skippedLocked:2}, {rejected:1}, {truncated:true}]) {
+    const reply = {ok:true, recovery:{...locked.recovery, ...change}};
+    replies.push(reply);
+    assert.equal(await scanReleasedTake(client, 'fixture'), reply);
+  }
+  assert.equal(waits, 2);
+  await assert.rejects(scanReleasedTake(client, 'fixture'), /ownership persisted/);
+  assert.equal(waits, 42);
+});
 
 function mock(t, code, onState = () => {}, timeoutMs = 3000) {
   const child = spawn(process.execPath, ['-e', code], { windowsHide: true });

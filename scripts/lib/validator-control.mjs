@@ -79,6 +79,21 @@ export class Control {
   }
 }
 
+// A killed controller can exit before Windows releases the writer job.
+// Only wait for an explicitly locked, single synthetic take. A missing,
+// rejected or ambiguous result must fail immediately.
+export async function scanReleasedTake(client, root) {
+  for (let attempt = 0; ; ++attempt) {
+    const reply = await client.send('list-recovery', { root });
+    const report = reply.recovery;
+    if (!reply.ok || report?.takes?.length !== 0 || report.skippedLocked !== 1 ||
+        report.rejected !== 0 || report.truncated) return reply;
+    if (attempt === 0) console.log('Recovery scan waiting for one locked take after node exit');
+    if (attempt >= 40) throw Error('Writer ownership persisted across 40 recovery retries');
+    await client.sleep(50);
+  }
+}
+
 export function runTool(command, args, options = {}) {
   const result = spawnSync(command, args, {
     windowsHide: true, timeout: 60_000, maxBuffer: 4 * 1024 * 1024, ...options,

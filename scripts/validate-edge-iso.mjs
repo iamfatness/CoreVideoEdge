@@ -25,7 +25,7 @@ import { roomMoveTime, audioSlates, videoSlates, compareSlates, flashPictures } 
 import { checkRecovery } from './lib/check-recovery.mjs';
 import { spawn } from 'node:child_process';
 import { setTimeout as delay } from 'node:timers/promises';
-import { Control, DiagnosticTail, runTool } from './lib/validator-control.mjs';
+import { Control, DiagnosticTail, runTool, scanReleasedTake } from './lib/validator-control.mjs';
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmdirSync, statSync, writeFileSync } from 'node:fs';
 import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -164,7 +164,8 @@ async function scanAfterRestart(expected, count = 2) {
     const closed = new Promise(resolve => probe.once('close', resolve));
     const client = new Control(probe, () => {}, 15000);
     try {
-      const reply = await client.send('list-recovery', { root: outDir });
+      const reply = expected === 'locked' ? await client.send('list-recovery', { root: outDir })
+        : await scanReleasedTake(client, outDir);
       const items = reply.recovery?.takes;
       if (expected === 'locked') {
         check(reply.ok && items?.length === 0 && reply.recovery.skippedLocked === 1,
@@ -172,7 +173,7 @@ async function scanAfterRestart(expected, count = 2) {
       } else {
         check(reply.ok && items?.length === 1 && items[0].status === expected &&
           items[0].takeId === state.recording.takeId && items[0].files.length === state.recording.streams.length &&
-          !items[0].warning && !reply.recovery.rejected, 'restart ' + pass + ' discovers the take once as ' + expected);
+          !items[0].warning && !reply.recovery.rejected && !reply.recovery.skippedLocked && !reply.recovery.truncated, 'restart ' + pass + ' discovers the take once as ' + expected);
       }
       await client.send('quit');
       probe.stdin.end();

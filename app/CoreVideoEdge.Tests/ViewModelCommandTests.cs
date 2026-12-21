@@ -124,6 +124,7 @@ public sealed class ViewModelCommandTests
         Assert.Contains("torn-tail", recovery.Details);
         Assert.Contains("unverified", recovery.Details);
         Assert.Contains("1 in use", recovery.Message);
+        Assert.Contains("Refresh after the writers close", recovery.Message);
         recovery.Defer.Execute(null);
         Assert.Null(recovery.Selected);
         Assert.Single(node.Sent);

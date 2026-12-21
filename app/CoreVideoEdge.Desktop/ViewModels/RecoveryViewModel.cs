@@ -181,10 +181,13 @@ public sealed class RecoveryViewModel : ObservableObject
             Takes = report.Takes.OrderBy(t => t.Status == "closed").ToArray();
             var count = Takes.Count(t => t.Status != "closed");
             Message = $"{count} to inspect. {report.SkippedLocked} in use. " +
+                (report.SkippedLocked > 0 ? "Refresh after the writers close. " : "") +
                 (report.Rejected > 0 ? $"{report.Rejected} inaccessible or unsupported. " : "") +
                 (report.Truncated ? "Partial list. Choose a take folder." : "");
             Selected = Takes.FirstOrDefault();
-            if (count > 0 && !choose) _main.ShowToast("Check Recovery in Record for interrupted or unverified takes.");
+            if (!choose && (count > 0 || report.SkippedLocked > 0))
+                _main.ShowToast(count > 0 ? "Check Recovery in Record for interrupted or unverified takes."
+                    : "A take is still in use. Refresh Recovery in Record after the writers close.");
         }
         finally
         {

@@ -126,6 +126,12 @@ The SDK build passed 158 native and 212 managed tests. The isolated journal dril
 - Build the isolated lab with scripts/build-stall-lab.ps1 -Isolated and run node scripts/recovery-lab.mjs. The fake-only lab interrupted separate children during blocked open, capture, a room transition and blocked finalization. Two fresh node processes per case each discovered one pending take. SHA-256 over each original file was unchanged.
 - The regular validator also passed three-source interruption and failed manifest replacement with two restarts apiece. The second node skipped an active owner. The 16 s interrupted files decoded for 15.36 s. No full application recovery or remux acceptance is claimed. Missing directory tests do not qualify a physical drive disconnect.
 
+### Writer ownership after controller exit
+
+At dcab6c4 a synthetic capture interruption returned zero takes on the first scan. Two later fresh processes each found the retained incomplete take with two files. The original assertion did not record lock state. A repeat drill observed exactly one skipped lock immediately after exit. The desktop now prompts the operator to refresh when files are still in use. The single-take test waits up to 40 times at 50 ms intervals only on that explicit lock. A missing or rejected row, duplicate, partial list or persistent lock fails. The separate active-writer test still requires immediate exclusion.
+
+The updated interruption lab passed open, capture, room and finalize with two restarts and identical source hashes each. Injected short write and disk-full produced no output. The backup readback stall permitted a new take in 489 ms without publishing a partial copy. The eight-source reserve, reserve with failed manifest and isolated relay stall retests decoded every ISO with no reported losses. The clean dcab6c4 verifier also repeated the full hour readback below with identical counts and hashes. Fourteen harness and 212 desktop tests passed after the scan changes.
+
 ## 06 · Verification and recovery copies
 
 - Hosted [Windows](https://github.com/iamfatness/CoreVideoEdge/actions/runs/50850251354) and [CodeQL](https://github.com/iamfatness/CoreVideoEdge/actions/runs/50850238856) checks passed for discovery at d6201e6. The local SDK verifier build passed 139 native and 200 managed tests.

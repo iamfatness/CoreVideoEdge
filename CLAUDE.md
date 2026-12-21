@@ -5,6 +5,10 @@ file in the same change as any substantive work.
 
 ## Scope
 
+- A crash can leave a writer briefly in use while Windows closes its job.
+  Keep the live lock check immediate. In single-take interruption drills only
+  retry an explicit lock, never a missing, rejected or ambiguous result.
+
 - Preserve observed frame counts and endpoints on partial verification.
   Report only fixed failure codes. Do not retain decoder output, file paths
   or command lines in failure details. Test long files as well as short clips.

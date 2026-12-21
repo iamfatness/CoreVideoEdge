@@ -5,7 +5,7 @@ import { once } from 'node:events';
 import { createHash } from 'node:crypto';
 import { mkdirSync, mkdtempSync, createReadStream, readdirSync, writeFileSync } from 'node:fs';
 import { join, resolve } from 'node:path';
-import { Control } from './lib/validator-control.mjs';
+import { Control, scanReleasedTake } from './lib/validator-control.mjs';
 
 const lab = resolve('build/isolated-lab');
 const exe = join(lab, 'bin/corevideo-edge-stall-lab.exe');
@@ -119,8 +119,8 @@ async function scenario(stage) {
   const before = await hashes(original);
   assert.ok(before['take.events.jsonl']);
   for (let i = 0; i < 2; ++i) await run(async (client, _, child) => {
-    const result = await client.send('list-recovery', {root});
-    assert.ok(result.ok);
+    const result = await scanReleasedTake(client, root);
+    assert.ok(result.ok && !result.recovery.rejected && !result.recovery.skippedLocked && !result.recovery.truncated);
     assert.equal(result.recovery.takes.length, 1);
     const [row] = result.recovery.takes;
     assert.equal(row.directory, original);
