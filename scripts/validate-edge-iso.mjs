@@ -48,6 +48,7 @@ const crashNode = fake && args['crash-node'] === 'true';
 if ((args['crash-node'] || args['fail-manifest']) && (!fake || (crashNode && failManifest)))
   throw new Error('Select one fault per fake-engine run only.');
 if (crashNode && !(seconds >= 10)) throw new Error('Use at least 10 seconds for the crash test.');
+const planTest = fake && args['plan-test'] === 'true';
 const recoverTest = args['recover-test'] === 'true';
 if (recoverTest && !fake) throw new Error('Use recovery drills with synthetic inputs only.');
 const roomStayMs = 4000;
@@ -363,7 +364,26 @@ async function main() {
   if (feeds) await checkFeeds(pickIds);
   const folder = await send('set-record-folder', { path: outDir });
   check(folder.ok, `record folder set to ${outDir}`);
-  const start = await send('record-start');
+  let plan;
+  if (planTest) {
+    const fields = {plannedMinutes:Math.floor(seconds / 60) + 2, reserveBytes:3 * 2 ** 30};
+    check(!(await send('record-preflight', {plannedMinutes:2.5})).ok, 'fractional plan refused');
+    const oversized = {plannedMinutes:100000, reserveBytes:2 ** 47};
+    const large = await send('record-preflight', oversized);
+    check(!large.ok && !large.preflight?.fits, 'oversized plan refused at preflight');
+    if (!check(!(await send('record-start', oversized)).ok, 'oversized plan independently refused at start')) return;
+    const initial = await send('record-preflight', fields);
+    if (!check(initial.ok && initial.preflight?.fits, 'quick storage plan fits')) return;
+    await send('set-record-folder', {path:join(outDir,'profile')});
+    const stale = await send('record-start', {...fields, configurationRevision:initial.preflight.configurationRevision});
+    if (!check(!stale.ok && /changed/i.test(stale.error), 'changed destination invalidates preflight')) return;
+    await send('set-record-folder', {path:outDir});
+    const checked = await send('record-preflight', fields);
+    if (!check(checked.ok && checked.preflight?.reserveBytes === fields.reserveBytes &&
+        checked.preflight?.bytesPerSecond === picks.length * 2274000, 'preflight rate and reserve match the selected inputs')) return;
+    plan = {...fields, configurationRevision:checked.preflight.configurationRevision};
+  }
+  const start = await send('record-start', plan);
   if (!check(start.ok, `record-start${start.ok ? '' : ': ' + start.error}`)) return;
   const takeStarted = Date.now();
   for (let t = 0; t < seconds; t += 5) {
@@ -377,6 +397,12 @@ async function main() {
     check(state.phase === 'in-meeting' && state.recording?.active, 'after the move: still in the meeting, still recording');
     check(state.participants?.filter((p) => pickIds.has(p.id)).every((p) => p.slot && p.received?.receiving),
       'after the move: every routed guest is back in their slot and received again');
+  }
+  if (planTest) {
+    const r = state.recording;
+    check(r.reserveBytes === plan.reserveBytes && r.remainingSeconds > 0, 'recording reports remaining usable time and reserve');
+    if (seconds < 60) check(r.observedBytesPerSecond === undefined, 'no premature observed rate');
+    if (seconds >= 67) check(r.observedBytesPerSecond > 0, 'observed aggregate growth after a full minute');
   }
   if (failManifest) await scanAfterRestart('locked', 1);
   const takeSeconds = (Date.now() - takeStarted) / 1000;
@@ -457,6 +483,9 @@ async function main() {
   checkJournal(dir, manifest, failManifest ? 'incomplete' : 'closed');
   if (failManifest) await scanAfterRestart('incomplete');
   if (recoverTest) await checkRecovery(exe, env, dir, manifest.takeId, check);
+  if (planTest && !failManifest)
+    check(manifest.outcome?.intendedDurationMs === plan.plannedMinutes * 60000 && manifest.outcome.warning,
+      'early operator stop reports an interruption even with finalized files');
   if (failManifest) {
     check(manifest.complete === false && /manifest\.json/.test(rec.warning), 'original incomplete manifest and operator warning preserved');
   } else {

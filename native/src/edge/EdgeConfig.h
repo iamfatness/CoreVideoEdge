@@ -4,6 +4,7 @@
 // Everything has a working default except the record folder, which is the
 // operator's to choose: Edge never invents one.
 
+#include "edge/RecordingCapacity.h"
 #include <string>
 #include <vector>
 
@@ -17,6 +18,7 @@ struct EdgeConfig {
   std::vector<std::string> subscribe;  // display names to subscribe when present (ISO on)
   int videoBitrateMbps = 18;
   bool hardwareEncode = true;
+  RecordingPlan plan;
 };
 
 // Parses `text`. Unknown keys are ignored; a present key with the wrong type

@@ -20,14 +20,6 @@ namespace {
 using rpc::Json;
 namespace naming = modules::recording;
 
-constexpr std::uint64_t kGiB = 1024ull * 1024ull * 1024ull;
-
-std::string gb(std::uint64_t bytes) {
-  char text[32];
-  std::snprintf(text, sizeof(text), "%.1f GB", static_cast<double>(bytes) / 1e9);
-  return text;
-}
-
 }  // namespace
 
 std::string utcNowIso8601() {
@@ -40,31 +32,6 @@ std::string utcNowIso8601() {
   std::snprintf(text, sizeof(text), "%04d-%02d-%02dT%02d:%02d:%02d.%03lldZ", tm.tm_year + 1900, tm.tm_mon + 1,
                 tm.tm_mday, tm.tm_hour, tm.tm_min, tm.tm_sec, static_cast<long long>(millis));
   return text;
-}
-
-DiskEstimate estimateDisk(std::uint64_t freeBytes, size_t sources, const IsoWriterSettings& writer) {
-  DiskEstimate out;
-  out.freeBytes = freeBytes;
-  const std::uint64_t bitsPerSecond =
-      static_cast<std::uint64_t>(sources) *
-      (static_cast<std::uint64_t>(std::max(1, writer.videoBitrateMbps)) * 1'000'000ull +
-       static_cast<std::uint64_t>(std::max(1, writer.audioBitrateKbps)) * 1'000ull);
-  out.bytesPerSecond = bitsPerSecond / 8;
-  const std::uint64_t tenMinutes = out.bytesPerSecond * 600;
-  const std::uint64_t hardMinimum = std::max<std::uint64_t>(2 * kGiB, tenMinutes);
-  if (freeBytes < hardMinimum) {
-    out.refusal = "Not enough disk space: " + gb(freeBytes) + " free. A 10-minute take of " +
-                  std::to_string(sources) + " ISO(s) needs about " + gb(hardMinimum) + ".";
-  }
-  if (out.bytesPerSecond > 0) {
-    const auto minutes = freeBytes / out.bytesPerSecond / 60;
-    if (minutes < 60) {
-      out.warning = "Disk space for " + (minutes == 0 ? std::string("less than a minute") :
-                    "about " + std::to_string(minutes) + (minutes == 1 ? " minute" : " minutes")) +
-                    " at this load (" + gb(freeBytes) + " free).";
-    }
-  }
-  return out;
 }
 
 bool allIsosFinalized(const std::vector<IsoSourceHealth>& streams) {
@@ -102,6 +69,8 @@ IsoSession::~IsoSession() {
 std::string IsoSession::prepare(const IsoSessionRequest& request, const std::atomic<bool>& cancelled) {
   if (active_) return "Already recording.";
   volumeWarning_.clear();
+  capacity_.reset();
+  samples_.clear();
   files_.clear();
   growth_.clear();
   manifestError_.clear();
@@ -123,7 +92,7 @@ std::string IsoSession::prepare(const IsoSessionRequest& request, const std::ato
   const auto space = std::filesystem::space(folder, ec);
   if (cancelled.load()) return "Opening cancelled.";
   if (ec) return "Cannot read free space for " + utf8Path(folder) + ": " + ec.message() + ".";
-  const auto disk = estimateDisk(space.available, request.sources.size(), request.writer);
+  const auto disk = estimateDisk(space.available, request.sources.size(), request.writer, request.plan);
   if (!disk.refusal.empty()) return disk.refusal;
 
   auto dir = folder / pathFromUtf8(sessionFolderName(request.prefix, naming::sessionTimestampFolder()));
@@ -146,6 +115,8 @@ std::string IsoSession::prepare(const IsoSessionRequest& request, const std::ato
     std::filesystem::remove(probe, ec);
   }
 
+  capacity_ = disk;
+  volumeWarning_ = disk.warning;
   request_ = request;
   request_.folder = folder;
   sessionDir_ = dir;
@@ -267,6 +238,7 @@ void IsoSession::begin(std::int64_t epoch100ns) {
   epoch100ns_ = epoch100ns;
   startedUtc_ = utcNowIso8601();
   checkpointAt_ = epoch100ns_;
+  samples_.push_back({epoch100ns_, 0});
   journal_.post("started", 0, {{"startedUtc", startedUtc_}});
   for (auto& recorder : recorders_) recorder->begin(epoch100ns_);
   active_ = true;
@@ -352,6 +324,7 @@ void IsoSession::pollStorage(bool probe) {
   if (volumeProbe_.valid()) {
     if (volumeProbe_.wait_for(0ms) != std::future_status::ready) {
       if (steadyNow100ns() - probeStarted_ > 50'000'000) {
+        capacity_.reset();
         volumeWarning_ = "Storage checks delayed. Free space and file growth are unknown.";
         for (auto& g : growth_) g.failed = true;
       }
@@ -361,6 +334,30 @@ void IsoSession::pollStorage(bool probe) {
       const auto next = volumeProbe_.get();
       if (next.epoch == epoch100ns_ && next.bytes.size() == growth_.size()) {
         volumeWarning_ = next.warning;
+        capacity_.reset();
+        std::uint64_t observed = 0, total = 0;
+        bool measured = true;
+        for (auto bytes : next.bytes) {
+          if (bytes < 0 || static_cast<std::uint64_t>(bytes) > UINT64_MAX - total) { measured = false; break; }
+          total += static_cast<std::uint64_t>(bytes);
+        }
+        if (measured) {
+          samples_.push_back({next.measuredAt, total});
+          while (samples_.size() > 1 && (samples_.size() > 16 ||
+                 next.measuredAt - samples_[1].at >= 600'000'000)) samples_.pop_front();
+          const auto& first = samples_.front();
+          const auto span = next.measuredAt - first.at;
+          if (span >= 600'000'000 && total >= first.total) {
+            const auto delta = total - first.total;
+            const auto elapsedMs = static_cast<std::uint64_t>(span / 10000);
+            if (delta <= (UINT64_MAX - elapsedMs) / 1000)
+              observed = (delta * 1000 + elapsedMs - 1) / elapsedMs;
+          }
+        } else samples_.clear();
+        if (next.available) {
+          capacity_ = estimateDisk(*next.available, files_.size(), request_.writer, request_.plan, observed);
+          volumeWarning_ = capacity_->warning;
+        }
         for (size_t i = 0; i < growth_.size(); ++i) {
           auto& g = growth_[i];
           g.failed = next.bytes[i] < 0;
@@ -370,6 +367,7 @@ void IsoSession::pollStorage(bool probe) {
         }
       }
     } catch (const std::exception&) {
+      capacity_.reset();
       volumeWarning_ = "Storage check failed. Check the recording drive.";
       for (auto& g : growth_) g.failed = true;
     }
@@ -379,18 +377,14 @@ void IsoSession::pollStorage(bool probe) {
   // Windows pool owns immutable values only. No references to the session
   // and no future destructor waiting for a disconnected volume at shutdown.
   using Task = std::packaged_task<StorageReading()>;
-  auto task = std::make_unique<Task>([dir = sessionDir_, files = files_, settings = request_.writer,
+  auto task = std::make_unique<Task>([dir = sessionDir_, files = files_,
                                       epoch = epoch100ns_] {
     StorageReading result;
     result.epoch = epoch;
     std::error_code ec;
     const auto space = std::filesystem::space(dir, ec);
     if (ec) result.warning = "Cannot read free space on the record volume: " + ec.message() + ".";
-    else {
-      const auto disk = estimateDisk(space.available, files.size(), settings);
-      result.warning = disk.refusal.empty() ? disk.warning
-          : "Disk nearly full. " + disk.warning + " Stop soon to finalize the files.";
-    }
+    else result.available = space.available;
     for (const auto& path : files) {
       const auto bytes = std::filesystem::file_size(path, ec);
       result.bytes.push_back(ec || bytes > INT64_MAX ? -1 : static_cast<std::int64_t>(bytes));
@@ -408,6 +402,7 @@ void IsoSession::pollStorage(bool probe) {
     volumeProbe_ = std::move(future);
   } else {
     delete work;
+    capacity_.reset();
     volumeWarning_ = "Storage check unavailable.";
     for (auto& g : growth_) g.failed = true;
   }
@@ -507,11 +502,14 @@ void IsoSession::writeManifest(bool final) {
   }
   Json::Object outcome{{"schemaVersion", 1}, {"verification", "unverified"},
                        {"failedSlots", Json(std::move(failed))}, {"openGaps", Json(std::move(openGaps))}};
+  if (request_.plan.minutes)
+    outcome.emplace("intendedDurationMs", static_cast<double>(request_.plan.minutes * 60000));
   if (final) {
     manifest.emplace("stoppedUtc", stoppedUtc_);
     outcome.emplace("stopReason", stopReason_);
     outcome.emplace("elapsedMs", static_cast<double>(elapsedAtStop_));
-    if (stopReason_ != "operator" && stopReason_ != "quit")
+    if ((stopReason_ != "operator" && stopReason_ != "quit") ||
+        static_cast<std::uint64_t>(elapsedAtStop_) < request_.plan.minutes * 60000)
       outcome.emplace("warning", "Take interrupted. Verify the duration before handoff.");
   }
   manifest.emplace("outcome", Json(std::move(outcome)));

@@ -5,6 +5,10 @@ file in the same change as any substantive work.
 
 ## Scope
 
+- Use RecordingCapacity for both quick preflight and the start-time recheck.
+  Report GiB for binary sizes. A small write and a positive space estimate
+  cannot qualify hardware, relays or sustained throughput. Keep stop manual.
+
 - Media tools run only from the operator's configured COREVIDEO_FFMPEG_DIR.
   Never resolve an executable from a take directory or remux in place.
   Exercise the synthetic validator with --recover-test and the isolated lab

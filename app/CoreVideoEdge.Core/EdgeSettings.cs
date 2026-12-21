@@ -4,7 +4,7 @@ using System.Text.Json.Nodes;
 namespace CoreVideoEdge;
 
 // The node's edge.json (config/edge.example.json documents every key). The app
-// edits only recordFolder and filePrefix and preserves everything else, so a
+// edits the folder, prefix and recording plan and preserves everything else, so a
 // hand-written config (subscribe list, cap, bitrate) survives the UI.
 public static class EdgeSettings
 {
@@ -39,7 +39,8 @@ public static class EdgeSettings
         Write(path, root);
     }
 
-    public static void Update(string path, string? recordFolder = null, string? filePrefix = null)
+    public static void Update(string path, string? recordFolder = null, string? filePrefix = null,
+        long? plannedMinutes = null, long? reserveBytes = null)
     {
         JsonObject root;
         try
@@ -54,6 +55,8 @@ public static class EdgeSettings
         }
         if (recordFolder is not null) root["recordFolder"] = recordFolder;
         if (filePrefix is not null) root["filePrefix"] = filePrefix;
+        if (plannedMinutes is long minutes) root["plannedMinutes"] = minutes;
+        if (reserveBytes is long reserve) root["reserveBytes"] = reserve;
         Write(path, root);
     }
 

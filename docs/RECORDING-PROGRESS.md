@@ -13,7 +13,7 @@
 | 05 · Journal | Local journal, reader, four crash windows and repeat scans passed. Physical disconnect drill pending. |
 | 06 · Recovery | Synthetic jobs verified locally. Physical drive removal and operator acceptance pending. |
 | 07 · Identity and Comms | Pending rebind tests and live recipient and room checks. |
-| 08 · Capacity | Pending measured encoder path, duration and reserve checks. |
+| 08 · Capacity | Quick write, planned duration, reserve and growth estimates tested. Sustained rehearsal, driver changes and physical volume faults pending. |
 | 09 · Combined load | Pending concurrent relay and recording, sync, resource sampling, cycling and soak. |
 | 10 · Handoff | Pending verified copies, independent recorder drill and editorial acceptance. |
 | 11 · Distribution | Pending redaction, signing, upgrade, rollback and clean-machine verification. |
@@ -108,3 +108,9 @@ The hosted [Windows job](https://github.com/iamfatness/CoreVideoEdge/actions/run
 - With matching local FFmpeg and FFprobe 8.1.1, run the validator with --recover-test. One 720p30 ISO, three interrupted 1080p30 ISOs and two ISOs with failed manifest replacement passed. Each recovery decoded both tracks of the source and remuxed copy and compared frame counts and endpoints. One interrupted video reached 15.369767 s and audio reached 15.360000 s. That measures playable media only.
 - Missing tools, an unlisted ID, a stale cancellation, a destination inside the original take, an existing destination file, an audio-only file and unreadable media were rejected or labeled partial as applicable. Cancellation and retry tests preserved original hashes. The isolated lab with --copy-full injected a short write and a disk-full error and left no published or partial output. All four interruption windows still passed.
 - Keep a physical disconnect, application restart with an operator, and editor acceptance open. No FFmpeg binaries are included. A separate verified backup and a second recorder are still required for handoff and redundancy.
+
+## 08 · Storage and duration
+
+- [Windows](https://github.com/iamfatness/CoreVideoEdge/actions/runs/50852086028) and [CodeQL](https://github.com/iamfatness/CoreVideoEdge/actions/runs/50852079421) passed on recovery revision 05ae377. The local capacity build passed 143 native and 202 managed tests. Boundary checks cover 165,875,483,648 bytes for eight default ISOs over two hours, one byte short, invalid values, no plan, rate growth, reserve and overflow.
+- Two synthetic 70 s runs with eight 1080p30 sources and three silent participants passed. The first ran without a plan. The second used --plan-test, which rejected an oversized plan twice, invalidated a stale destination, measured aggregate growth after a full minute and flagged a deliberate early stop. Worst paired skew was 4.8 and 5.1 ms respectively. First-clap spreads were 2.3 and 7.6 ms. Both runs ended together.
+- The final local 720p30 one-source smoke passed with both --plan-test and --recover-test. The check uses a small disposable file. Sustained writes, a generated full encoder and relay rehearsal, late changes to available space, reserve-drain selection and real volume failure still require evidence. No autonomous stop was added.

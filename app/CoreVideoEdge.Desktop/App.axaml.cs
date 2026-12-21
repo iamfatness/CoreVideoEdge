@@ -40,6 +40,11 @@ public partial class App : Application
             JoinWithoutSignIn = launch.Fake || NodeHasJoinTokens(),
         };
         var vm = new MainViewModel(new EdgeNodeChannel(client), account, shell, new SystemClock(), options);
+        vm.Record.SavePlan = (minutes, reserve) =>
+        {
+            try { EdgeSettings.Update(configPath, plannedMinutes: minutes, reserveBytes: reserve); }
+            catch (Exception ex) { vm.ReportError(ex.Message); }
+        };
         vm.Record.SaveSettings = (folder, prefix) =>
         {
             try { EdgeSettings.Update(configPath, folder, prefix); }

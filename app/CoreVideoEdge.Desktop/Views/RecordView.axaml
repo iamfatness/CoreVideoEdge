@@ -41,6 +41,17 @@
             </Border>
             <TextBlock Classes="secondary" FontSize="12" Margin="0,8,0,0" TextWrapping="Wrap"
                        Text="Frame rate is set per guest on Routing (Source, 30 or 60)." />
+            <Grid ColumnDefinitions="*,10,*" RowDefinitions="Auto,Auto" IsVisible="{Binding SupportsPlan}">
+              <TextBlock Classes="label" Text="Planned minutes" Margin="0,0,0,6" />
+              <TextBlock Grid.Column="2" Classes="label" Text="Reserve (GiB)" Margin="0,0,0,6" />
+              <TextBox Grid.Row="1" Text="{Binding Minutes}" IsReadOnly="{Binding PlanLocked}"
+                       Watermark="Optional" AutomationProperties.Name="Planned minutes" />
+              <TextBox Grid.Row="1" Grid.Column="2" Text="{Binding ReserveGiB}" IsReadOnly="{Binding PlanLocked}"
+                       Watermark="2 minimum" AutomationProperties.Name="Reserve in GiB" />
+            </Grid>
+            <Button Classes="ghost" Content="Check storage" Command="{Binding CheckStorageCommand}"
+                    IsVisible="{Binding SupportsPlan}" />
+            <TextBlock Classes="secondary" Text="{Binding PlanSummary}" TextWrapping="Wrap" />
             <TextBlock Classes="label" Text="{Binding LockedNote}" IsVisible="{Binding Recording}" />
             <TextBlock Classes="error" Text="{Binding FormatError}" IsVisible="{Binding FormatErrorVisible}" TextWrapping="Wrap" />
           </StackPanel>

@@ -247,6 +247,7 @@ public sealed class MainViewModel : ObservableObject
     {
         get
         {
+            if (_state is { Recording: true, RemainingSeconds: < 600 }) return Tone.Error;
             if (FreeBytes is not long free) return Tone.Neutral;
             if (free < DiskErrorBytes) return Tone.Error;
             if (DiskBytesPerSecond is double rate && rate > 0 && free / rate < 600) return Tone.Error;
@@ -335,6 +336,8 @@ public sealed class MainViewModel : ObservableObject
         if (s.EngineSilentMs is long silent)
             items.Add(new BannerItem($"The Zoom engine has been silent for {silent / 1000} s.",
                 "If it stays silent, leave and join again."));
+        if (s.Recording && s.Plan is not null && s.RecordingPhase == "recording" && s.RemainingSeconds is null)
+            items.Add(new BannerItem("Recording capacity is unknown.", "Check the recording drive and open Record."));
         if (s.Recording && s.RecordingWarning is not null)
             items.Add(new BannerItem(s.RecordingWarning, "The take is still running. Fix the cause or stop recording."));
         if (s.ConfigWarning is not null)

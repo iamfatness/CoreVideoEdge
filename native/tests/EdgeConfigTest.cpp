@@ -30,3 +30,15 @@ TEST(EdgeConfig, NoRecordFolderIsInvented) {
   EXPECT_TRUE(c.recordFolder.empty());
   EXPECT_FALSE(c.displayName.empty());
 }
+
+TEST(EdgeConfig, RecordingPlansRejectTruncationAndKeepExactBytes) {
+  std::vector<std::string> errors;
+  const auto c = parseEdgeConfig(R"({"plannedMinutes":120,"reserveBytes":4294967297})", errors);
+  EXPECT_TRUE(errors.empty());
+  EXPECT_TRUE(c.plan.valid);
+  EXPECT_EQ(c.plan.minutes, 120ull);
+  EXPECT_EQ(c.plan.reserveBytes, 4294967297ull);
+  const auto bad = parseEdgeConfig(R"({"plannedMinutes":1.2,"reserveBytes":-1})", errors);
+  EXPECT_FALSE(errors.empty());
+  EXPECT_FALSE(bad.plan.valid);
+}

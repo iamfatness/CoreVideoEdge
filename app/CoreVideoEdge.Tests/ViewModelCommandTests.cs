@@ -117,6 +117,45 @@ public sealed class ViewModelCommandTests
         Assert.False(recovery.HasCopy);
     }
 
+    [Fact]
+    public async Task PlanUsesWholeMinutesBinaryReserveAndTheCurrentRevision()
+    {
+        const string settings = """
+            "capabilities":{"storagePlan":1},"storagePlan":{"configurationRevision":"9","valid":true,
+            "plannedMinutes":120,"reserveBytes":3221225472},"preflight":{"configurationRevision":"9",
+            "fits":true,"plannedMinutes":120,"requestedReserveBytes":3221225472,"requiredBytes":165875483648,
+            "remainingSeconds":9000,"checks":[]},
+            """;
+        var (vm, node, _) = Make(InMeeting.Insert(1, settings));
+        Assert.Equal("120", vm.Record.Minutes);
+        Assert.Equal("3", vm.Record.ReserveGiB);
+        Assert.Contains("150 usable min", vm.Record.PlanSummary);
+        await vm.Record.StartAsync();
+        Assert.Equal("""{"cmd":"record-start","plannedMinutes":120,"reserveBytes":3221225472,"configurationRevision":"9"}""", node.Sent.Last());
+        vm.Record.Minutes = "1.2";
+        Assert.False(vm.Record.PrimaryEnabled);
+        vm.Record.Minutes = "90";
+        vm.Record.ReserveGiB = "2.5";
+        Assert.DoesNotContain("150 usable min", vm.Record.PlanSummary);
+        await vm.Record.CheckStorageCommand.ExecuteAsync();
+        Assert.Equal("""{"cmd":"record-preflight","mode":"quick","plannedMinutes":90,"reserveBytes":2684354560}""", node.Sent.Last());
+        await vm.Record.StartAsync();
+        Assert.Equal("""{"cmd":"record-start","plannedMinutes":90,"reserveBytes":2684354560}""", node.Sent.Last());
+    }
+
+    [Fact]
+    public void MultipleWarningsAndMissingCapacityRemainVisible()
+    {
+        var (vm, _, _) = Make("""
+            {"capabilities":{"storagePlan":1},"storagePlan":{"valid":true},"recording":{"active":true,
+            "warnings":["journal delayed","urgent disk warning"]}}
+            """);
+        Assert.Contains("unavailable", vm.Record.PlanSummary);
+        Assert.Contains("journal delayed", vm.Record.RecordingWarning);
+        Assert.Contains("urgent disk warning", vm.Record.RecordingWarning);
+        Assert.True(vm.Record.PlanLocked);
+    }
+
     // Serializes exactly like EdgeNodeClient.SendAsync (minus the id).
     private sealed class RecordingNode : INodeChannel
     {

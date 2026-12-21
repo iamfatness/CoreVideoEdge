@@ -52,7 +52,7 @@ jobs:
         run: |
           dotnet restore app/CoreVideoEdge.sln -p:Platform=x64 -p:NuGetAuditMode=all '-warnaserror:NU1900,NU1901,NU1902,NU1903,NU1904'
       - name: Smoke test a synthetic recording
-        run: node scripts/validate-edge-iso.mjs --sources 1 --seconds 10 --format 720/30 --recover-test --out build/qa
+        run: node scripts/validate-edge-iso.mjs --sources 1 --seconds 10 --format 720/30 --recover-test --plan-test --out build/qa
       - name: Retain synthetic results only
         if: always()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7

@@ -357,3 +357,13 @@ The immediate result contains jobId. The separate mediaJob state shows operation
 Each source and copy result reports tracks with probed format, decoded flag, frame count and endpointUs when observed. Each endpoint comes from the last decoded presentation timestamp plus duration. An interrupted take can pass decode and still have missing time. Files with no readable tracks or a missing audio or video track cannot pass. The original journal and manifest stay unchanged.
 
 Install a trusted matching pair of FFmpeg and FFprobe 8 executables separately and set COREVIDEO_FFMPEG_DIR to their absolute local bin directory before starting Edge. Use the installed binaries directly, outside any recording folder. Launchers and symlinks are unsupported. Missing or incompatible tools produce Verification unavailable. No third-party media executables are bundled.
+
+### Storage plan
+
+With capabilities.storagePlan equal to 1, record-preflight accepts mode quick, plannedMinutes and reserveBytes. Values are whole nonnegative numbers. Zero minutes leaves duration unchecked and preserves the existing ten-minute and 2 GiB start guards. A specified plan adds 25 percent to the configured media rate over the requested duration plus the greatest of 2 GiB, one minute at configured rate or the requested reserve. The state includes storagePlan defaults from edge.json. Record displays usable minutes and separates decimal GB from binary GiB.
+
+Quick mode checks the armed set and current media access, flushes a small disposable file and reads capacity off the controller. The result and state include preflight with configurationRevision, fits and checks containing severity, evidence and action. A change of destination, routing, format or relay invalidates the report. This check cannot authorize a production profile. A sustained rehearsal is a separate gate.
+
+Record-start accepts the same numeric fields and optional configurationRevision. Pass the planned values again on start. The node checks the active configuration, repeats volatile storage checks and refuses an insufficient plan. A start with no overrides uses the configuration file defaults. The final outcome records intendedDurationMs when planned and warns on early stop.
+
+While recording, remainingSeconds uses space above reserveBytes divided by the higher of configured bytesPerSecond or observedBytesPerSecond. The latter is available only after a full minute of measured growth. Missing storage evidence removes the estimate. Check warnings for simultaneous manifest, storage and per-slot issues. Stop remains an operator decision.

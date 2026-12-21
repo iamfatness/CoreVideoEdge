@@ -17,6 +17,8 @@
 
 #include "edge/IsoSourceRecorder.h"
 #include "edge/TakeJournal.h"
+#include "edge/RecordingCapacity.h"
+#include <optional>
 #include <future>
 #ifdef EDGE_ISO_PROCESS
 #include "IsoProcess.h"
@@ -47,19 +49,10 @@ struct IsoSessionRequest {
   std::string shmPrefix;
   std::uint32_t isoRingEpoch = 0;
   IsoWriterSettings writer;
+  RecordingPlan plan;
   std::vector<IsoSourceRequest> sources;  // in ISO-NN order
 };
 
-struct DiskEstimate {
-  std::uint64_t freeBytes = 0;
-  std::uint64_t bytesPerSecond = 0;
-  std::string refusal;  // non-empty: do not start
-  std::string warning;  // non-empty: start, but say this
-};
-
-// Pure: the space rule. Refuse when the volume cannot hold 10 minutes of this
-// load (and never below 2 GB free); warn under 60 minutes.
-DiskEstimate estimateDisk(std::uint64_t freeBytes, size_t sources, const IsoWriterSettings& writer);
 bool allIsosFinalized(const std::vector<IsoSourceHealth>& streams);
 std::string isoMediaWarning(const IsoSourceHealth& stream);
 
@@ -90,6 +83,8 @@ class IsoSession {
   [[nodiscard]] const std::string& startedUtc() const { return startedUtc_; }
   [[nodiscard]] std::vector<IsoSourceHealth> health() const;
   void pollStorage(bool probe);
+  const std::optional<DiskEstimate>& capacity() const { return capacity_; }
+  const std::string& volumeWarning() const { return volumeWarning_; }
   [[nodiscard]] std::string diskWarning() const {
     if (!manifestError_.empty()) return manifestError_;
     if (journal_.failed()) return "Recovery journal failed. Keep the take folder for inspection.";
@@ -121,12 +116,16 @@ class IsoSession {
   struct StorageReading {
     std::int64_t epoch = 0, measuredAt = 0;
     std::string warning;
+    std::optional<std::uint64_t> available;
     std::vector<std::int64_t> bytes;
   };
   struct Growth {
     std::int64_t bytes = -1, changedAt = 0;
     bool failed = false;
   };
+  std::optional<DiskEstimate> capacity_;
+  struct Sample { std::int64_t at; std::uint64_t total; };
+  std::deque<Sample> samples_;
   std::vector<Growth> growth_;
   std::vector<std::filesystem::path> files_;
   std::future<StorageReading> volumeProbe_;

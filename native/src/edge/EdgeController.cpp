@@ -111,6 +111,7 @@ int EdgeController::run() {
     tick();
     publishState();
   }
+  pollPreflight();
   if (mediaJob_) mediaJob_->cancel = true;
   if (cancelScan_) {
     *cancelScan_ = true;
@@ -195,11 +196,14 @@ void EdgeController::handleCommand(const std::string& line) {
   } else if (cmd == "list-recovery") {
     error = startScan(id, c.getString("root", recordFolder_));
     if (error.empty()) return;
+  } else if (cmd == "record-preflight") {
+    error = cmdPreflight(c);
+    if (error.empty()) return;
   } else if (cmd == "record-start") {
     if (take_.phase() == TakePhase::Opening) {
       if (startIds_.size() >= 64) error = "Start already pending. Wait for completion.";
     } else {
-      error = cmdRecordStart();
+      error = cmdRecordStart(c);
     }
     if (error.empty()) {
       startIds_.push_back(id);
@@ -384,12 +388,125 @@ std::string EdgeController::cmdIso(const Json& c) {
   return book_.setIso(static_cast<int>(c.getNumber("slot")), !onValue || onValue->asBool(true));
 }
 
-std::string EdgeController::cmdRecordStart() {
+void EdgeController::refreshProfile() {
+  // Never place names or relay credentials into the public revision.
+  Json::Array slots;
+  for (const auto& s : book_.selections())
+    slots.emplace_back(Json::Array{s.slot, static_cast<double>(s.participantId), s.present,
+                                   s.iso, s.height, s.fps});
+  auto signature = Json(Json::Array{recordFolder_, recordHeight_, options_.config.videoBitrateMbps,
+      options_.config.hardwareEncode, feedModeName(feeds_.mode()), static_cast<double>(feedRevision_),
+      engineOn_, rawMediaActive_.value_or(false), movingRooms_, std::move(slots)}).stringify();
+  if (signature == profileSignature_) return;
+  profileSignature_ = std::move(signature);
+  profileRevision_++;
+  preflightResult_ = Json();
+  markDirty();
+}
+
+std::string EdgeController::cmdPreflight(const Json& c) {
+  if (take_.busy() || check_.valid()) return "Wait for the current operation.";
+  if (c.getString("mode", "quick") != "quick")
+    return "Sustained rehearsal is unavailable on this node.";
+  auto plan = readPlan(c, options_.config.plan);
+  if (!plan.valid) return "Planned minutes and reserve bytes must be whole nonnegative numbers.";
+  IsoSessionRequest request;
+  if (auto error = prepareRequest(request, plan); !error.empty()) return error;
+  if (request.folder.empty()) return "Choose a recording folder.";
+  refreshProfile();
+  checkRevision_ = profileRevision_;
+  checkPlan_ = plan;
+  auto measure = [request = std::move(request)]() {
+    std::error_code ec;
+    const auto path = std::filesystem::absolute(request.folder, ec);
+    DiskEstimate disk;
+    if (ec || !std::filesystem::is_directory(path, ec)) {
+      disk.refusal = "Choose an existing local recording folder for the write check.";
+      return disk;
+    }
+    GUID guid{};
+    wchar_t name[40]{};
+    if (FAILED(CoCreateGuid(&guid)) || !StringFromGUID2(guid, name, 40))
+      throw std::runtime_error("probe name unavailable");
+    auto temp = path / (std::wstring(L".edge-probe-") + name);
+    auto probe = CreateFileW(temp.c_str(), GENERIC_WRITE | DELETE, 0, nullptr, CREATE_NEW,
+                             FILE_FLAG_DELETE_ON_CLOSE | FILE_FLAG_WRITE_THROUGH, nullptr);
+    if (probe == INVALID_HANDLE_VALUE) {
+      disk.refusal = "Cannot create a disposable file. Check write permissions.";
+      return disk;
+    }
+    DWORD n = 0;
+    const bool ok = WriteFile(probe, "test", 4, &n, nullptr) && n == 4 && FlushFileBuffers(probe);
+    CloseHandle(probe);
+    const auto space = std::filesystem::space(path, ec);
+    if (!ok || ec) {
+      disk.refusal = "Cannot write or check free space. Check the recording drive.";
+      return disk;
+    }
+    return estimateDisk(space.available, request.sources.size(), request.writer, request.plan);
+  };
+  using Task = std::packaged_task<DiskEstimate()>;
+  auto task = std::make_unique<Task>(std::move(measure));
+  auto result = task->get_future();
+  auto* work = task.release();
+  if (!TrySubmitThreadpoolCallback([](PTP_CALLBACK_INSTANCE, void* context) {
+        std::unique_ptr<Task> owner(static_cast<Task*>(context));
+        (*owner)();
+      }, work, nullptr)) {
+    delete work;
+    return "Could not start the storage check.";
+  }
+  preflightResult_ = Json();
+  check_ = std::move(result);
+  checkId_ = c.getString("id");
+  checkSince_ = Clock::now();
+  checkAnswered_ = false;
+  return {};
+}
+
+void EdgeController::pollPreflight() {
+  using namespace std::chrono_literals;
+  refreshProfile();
+  if (!check_.valid()) return;
+  if (!checkAnswered_ && (take_.busy() || quit_ || checkRevision_ != profileRevision_ ||
+                         Clock::now() - checkSince_ >= 15s)) {
+    reply(checkId_, "Storage check timed out or settings changed. Check the drive and retry.");
+    checkAnswered_ = true;
+  }
+  if (check_.wait_for(0ms) != std::future_status::ready) return;
+  try {
+    const auto estimate = check_.get();
+    if (checkAnswered_) return;
+    const auto ok = estimate.refusal.empty();
+    Json::Object report;
+    if (estimate.bytesPerSecond) report = estimate.fields();
+    report.emplace("configurationRevision", std::to_string(profileRevision_));
+    report.emplace("plannedMinutes", static_cast<double>(checkPlan_.minutes));
+    report.emplace("requestedReserveBytes", static_cast<double>(checkPlan_.reserveBytes));
+    report.emplace("fits", ok);
+    const std::string evidence = !ok ? estimate.refusal : estimate.warning.empty()
+        ? "Small write and capacity check passed." : estimate.warning;
+    const std::string action = !ok ? "Check drive access or choose a larger destination."
+        : checkPlan_.minutes ? "Rehearse the exact encoder and relay load before production."
+                             : "Duration unchecked. Set planned minutes for a production check.";
+    report.emplace("checks", Json::Array{Json::Object{{"name","storage"}, {"severity", !ok ? "error" :
+        estimate.warning.empty() && checkPlan_.minutes ? "pass" : "warning"}, {"evidence", evidence},
+        {"action", action}}});
+    preflightResult_ = Json(std::move(report));
+    output_(Json(Json::Object{{"type","result"}, {"id",checkId_}, {"ok",ok},
+        {"error", estimate.refusal}, {"preflight", preflightResult_}}).stringify(), false);
+    publishState(true);
+  } catch (const std::exception&) {
+    if (!checkAnswered_) reply(checkId_, "Could not measure the recording folder.");
+  }
+}
+
+std::string EdgeController::prepareRequest(IsoSessionRequest& request, RecordingPlan plan) {
   if (take_.busy()) return "Already recording.";
   if (phase_ != Phase::InMeeting) return "Join a meeting before recording.";
   if (!engineOn_ || !rawMediaActive_.value_or(false) || movingRooms_)
     return "Wait for Zoom raw media to be active in this room before recording.";
-  IsoSessionRequest request;
+  request.plan = plan;
   try {
     request.folder = pathFromUtf8(recordFolder_);
   } catch (const std::exception&) {
@@ -399,7 +516,6 @@ std::string EdgeController::cmdRecordStart() {
   request.meetingId = meetingId_;
   request.nodeName = displayName_;
   request.shmPrefix = engine_.shmPrefix();
-  request.isoRingEpoch = ++isoRingEpoch_;
   request.writer.videoBitrateMbps = options_.config.videoBitrateMbps;
   request.writer.hardwareEncode = options_.config.hardwareEncode;
   request.writer.height = recordHeight_;
@@ -412,6 +528,21 @@ std::string EdgeController::cmdRecordStart() {
     request.sources.push_back({s.slot, slotSourceUuid(s.slot), s.participantId, s.displayName, s.fps});
   }
   if (request.sources.empty()) return "Turn on ISO for at least one subscribed source.";
+  return {};
+}
+
+std::string EdgeController::cmdRecordStart(const Json& command) {
+  refreshProfile();
+  const auto plan = readPlan(command, options_.config.plan);
+  if (!plan.valid) return "Check planned minutes and reserve bytes.";
+  if (command.get("configurationRevision") &&
+      (command.getString("configurationRevision") != std::to_string(profileRevision_) ||
+       !preflightResult_.isObject() || checkPlan_.minutes != plan.minutes || checkPlan_.reserveBytes != plan.reserveBytes))
+    return "Settings changed. Repeat preflight.";
+  IsoSessionRequest request;
+  if (auto error = prepareRequest(request, plan); !error.empty()) return error;
+  takePlan_ = plan;
+  request.isoRingEpoch = ++isoRingEpoch_;
   GUID guid{};
   if (FAILED(CoCreateGuid(&guid))) return "Could not allocate a recording ID.";
   wchar_t id[40]{};
@@ -563,6 +694,9 @@ void EdgeController::pollTake() {
   if (take_.phase() == TakePhase::Incomplete && result.error.empty())
     result.error = "Recording stopped. Some ISO files did not finalize. Check Record.";
   if (!result.error.empty() && recordingWarning_.empty()) recordingWarning_ = result.error;
+  if (drained && takePlan_.minutes && recordingWarning_.empty() &&
+      (take_.stopAt() - take_.epoch()) / 10000 < static_cast<std::int64_t>(takePlan_.minutes * 60000))
+    recordingWarning_ = "Stopped before the planned duration. Check the take before handoff.";
   publishState(true);
   if (!drained) {
     for (const auto& id : startIds_) reply(id, result.error);
@@ -690,6 +824,7 @@ std::string EdgeController::cmdSetFeeds(const Json& c) {
   if (c.get("srtBasePort")) srt.basePort = static_cast<int>(c.getNumber("srtBasePort"));
   if (c.get("srtLatencyMs")) srt.latencyMs = static_cast<int>(c.getNumber("srtLatencyMs"));
   if (c.get("srtPassphrase")) srt.passphrase = c.getString("srtPassphrase");  // never logged, never in state
+  ++feedRevision_;
   return feeds_.configure(mode, srt, displayName_);
 }
 
@@ -962,6 +1097,7 @@ void EdgeController::pollScan() {
 }
 
 void EdgeController::tick() {
+  pollPreflight();
   pollScan();
   if (mediaRunning_) {
     if (mediaJob_->done) mediaRunning_ = false;
@@ -1045,7 +1181,12 @@ Json EdgeController::buildState() const {
       {"recordFolder", recordFolder_},
       {"filePrefix", filePrefix_},
   };
-  state.emplace("capabilities", Json::Object{{"recordingLifecycle", 1}, {"recoveryCatalog", 1}, {"mediaJobs", 1}});
+  state.emplace("capabilities", Json::Object{{"recordingLifecycle", 1}, {"recoveryCatalog", 1}, {"mediaJobs", 1}, {"storagePlan", 1}});
+  const auto& defaults = options_.config.plan;
+  state.emplace("storagePlan", Json::Object{{"plannedMinutes", static_cast<double>(defaults.minutes)},
+      {"reserveBytes", static_cast<double>(defaults.reserveBytes)}, {"valid", defaults.valid},
+      {"configurationRevision", std::to_string(profileRevision_)}});
+  if (preflightResult_.isObject()) state.emplace("preflight", preflightResult_);
   if (mediaJob_) state.emplace("mediaJob", mediaJob_->state());
   state.emplace("engineOn", engineOn_);
   {
@@ -1164,6 +1305,10 @@ Json EdgeController::buildState() const {
   const auto& operationIds = take_.phase() == TakePhase::Opening ? startIds_ : stopIds_;
   if (take_.busy() && !operationIds.empty() && !operationIds.back().empty())
     recording.emplace("operationId", operationIds.back());
+  if (take_.phase() == TakePhase::Recording) {
+    if (const auto& capacity = session_.capacity()) recording.merge(capacity->fields());
+    recording.emplace("plannedMinutes", static_cast<double>(takePlan_.minutes));
+  }
   if (active) {
     recording.emplace("startedUtc", startedUtc_);
     recording.emplace("elapsedMs", static_cast<double>(((take_.stopAt() ? take_.stopAt() : steadyNow100ns()) - take_.epoch()) / 10'000));
@@ -1189,6 +1334,9 @@ Json EdgeController::buildState() const {
     warningList.emplace_back(warning);
   }
   if (!diskWarning_.empty() && diskWarning_ != warning) warningList.emplace_back(diskWarning_);
+  if (take_.phase() == TakePhase::Recording && !session_.volumeWarning().empty() &&
+      session_.volumeWarning() != diskWarning_ && session_.volumeWarning() != warning)
+    warningList.emplace_back(session_.volumeWarning());
   Json::Array streams;
   for (const auto& h : healths) {
     Json::Object row{

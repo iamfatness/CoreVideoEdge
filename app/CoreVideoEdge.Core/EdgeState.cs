@@ -122,8 +122,19 @@ public sealed record MediaJobState(string JobId, string TakeId, string Operation
     public bool Running => Status is "queued" or "decoding" or "remuxing" or "checking-copy";
 }
 
+public sealed record StoragePlan(long PlannedMinutes, long ReserveBytes, bool Valid, string ConfigurationRevision);
+public sealed record StorageCheck(string Name, string Severity, string Evidence, string Action);
+public sealed record StorageReport(long? FreeBytes, long? RequiredBytes, long? ReserveBytes, long? RemainingSeconds,
+    long RequestedReserveBytes, long PlannedMinutes, bool Fits, string ConfigurationRevision, StorageCheck[] Checks);
+
 public sealed record EdgeState
 {
+    public StoragePlan? Plan { get; init; }
+    public StorageReport? Preflight { get; init; }
+    public long? RemainingSeconds { get; init; }
+    public long? ReserveBytes { get; init; }
+    public long? ObservedBytesPerSecond { get; init; }
+    public IReadOnlyList<string> RecordingWarnings { get; init; } = [];
     public bool MediaJobs { get; init; }
     public MediaJobState? MediaJob { get; init; }
     public bool RecoveryCatalog { get; init; }
@@ -319,6 +330,15 @@ public sealed record EdgeState
             MediaJobs = caps.ValueKind == JsonValueKind.Object && L(caps, "mediaJobs") == 1,
             MediaJob = root.TryGetProperty("mediaJob", out var job) && job.ValueKind == JsonValueKind.Object
                 ? job.Deserialize<MediaJobState>(JsonSerializerOptions.Web) : null,
+            Plan = caps.ValueKind == JsonValueKind.Object && L(caps, "storagePlan") == 1 &&
+                root.TryGetProperty("storagePlan", out var plan) && plan.ValueKind == JsonValueKind.Object
+                ? plan.Deserialize<StoragePlan>(JsonSerializerOptions.Web) : null,
+            Preflight = root.TryGetProperty("preflight", out var report) && report.ValueKind == JsonValueKind.Object
+                ? report.Deserialize<StorageReport>(JsonSerializerOptions.Web) : null,
+            RemainingSeconds = rec.ValueKind == JsonValueKind.Object ? LN(rec, "remainingSeconds") : null,
+            ReserveBytes = rec.ValueKind == JsonValueKind.Object ? LN(rec, "reserveBytes") : null,
+            ObservedBytesPerSecond = rec.ValueKind == JsonValueKind.Object ? LN(rec, "observedBytesPerSecond") : null,
+            RecordingWarnings = rec.ValueKind == JsonValueKind.Object ? Strings(rec, "warnings") : [],
             Seq = L(root, "seq"),
             Version = S(root, "version"),
             EngineKind = S(root, "engineKind"),

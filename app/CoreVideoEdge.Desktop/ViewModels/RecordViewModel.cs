@@ -88,7 +88,7 @@ public sealed class IsoRowViewModel : ObservableObject
 }
 
 // Record: folder, format, start/stop and the per-ISO table. Brief section 4.4.
-public sealed class RecordViewModel : ObservableObject
+public sealed partial class RecordViewModel : ObservableObject
 {
     private readonly MainViewModel _main;
     private string _prefix = "";
@@ -106,6 +106,8 @@ public sealed class RecordViewModel : ObservableObject
     {
         _main = main;
         Recovery = new RecoveryViewModel(main);
+        CheckStorageCommand = new AsyncCommand(CheckStorageAsync, main.ReportError,
+            () => SupportsPlan && !PlanLocked && TryReadPlan(out _, out _));
         ChangeFolderCommand = new AsyncCommand(ChangeFolderAsync, main.ReportError, () => !Locked);
         OpenFolderCommand = new RelayCommand(() =>
         {
@@ -217,6 +219,8 @@ public sealed class RecordViewModel : ObservableObject
             var s = S;
             if (s is null) return "The Edge node is not running.";
             if (s.Recording) return null;
+            if (SupportsPlan && !TryReadPlan(out _, out _)) return "Correct the recording plan.";
+            if (_checking) return "Checking storage.";
             if (!s.InMeeting) return "Join a meeting first.";
             if (s.MovingRooms) return "Wait for the room move to finish.";
             if (s.EngineOn == false) return "Engine is off. Turn it on in Connect.";
@@ -252,7 +256,8 @@ public sealed class RecordViewModel : ObservableObject
     public string? ActionError => _actionError ?? (Recording ? null : StartBlockedReason);
     public bool ActionErrorIsFailure => _actionError is not null;
     public bool ActionErrorVisible => ActionError is not null;
-    public string? RecordingWarning => S?.RecordingWarning;
+    public string? RecordingWarning => S is { RecordingWarnings.Count: > 0 } state
+        ? string.Join("\n", state.RecordingWarnings.Distinct()) : S?.RecordingWarning;
     public bool RecordingWarningVisible => !string.IsNullOrEmpty(RecordingWarning);
 
     private Task PrimaryAsync()
@@ -275,7 +280,21 @@ public sealed class RecordViewModel : ObservableObject
         RaiseAll();
         try
         {
-            var result = await _main.SendAsync("record-start");
+            object? fields = null;
+            long plannedMinutes = 0, reserveBytes = 0;
+            if (SupportsPlan)
+            {
+                if (!TryReadPlan(out plannedMinutes, out reserveBytes))
+                {
+                    _actionError = "Correct the recording plan.";
+                    return;
+                }
+                fields = CurrentCheck(plannedMinutes, reserveBytes) is { } report
+                    ? new { plannedMinutes, reserveBytes, configurationRevision = report.ConfigurationRevision }
+                    : new { plannedMinutes, reserveBytes };
+            }
+            var result = await _main.SendAsync("record-start", fields);
+            if (result.Ok && fields is not null) SavePlan?.Invoke(plannedMinutes, reserveBytes);
             if (!result.Ok) _actionError = result.Error;
         }
         finally
@@ -312,6 +331,7 @@ public sealed class RecordViewModel : ObservableObject
 
     public void Apply(EdgeState s)
     {
+        ApplyPlan(s);
         Recovery.Apply(s);
         if (_pendingFormat is { } pf && s.RecordFormat is { } rf && rf.Height == pf) _pendingFormat = null;
         if (!_prefixEditing) _prefix = s.FilePrefix;
@@ -359,6 +379,7 @@ public sealed class RecordViewModel : ObservableObject
     private void RaiseAll()
     {
         foreach (var n in Names) Raise(n);
+        CheckStorageCommand.NotifyCanExecuteChanged();
         ChangeFolderCommand.NotifyCanExecuteChanged();
         SetHeightCommand.NotifyCanExecuteChanged();
         PrimaryCommand.NotifyCanExecuteChanged();
@@ -367,6 +388,7 @@ public sealed class RecordViewModel : ObservableObject
 
     private static readonly string[] Names =
     [
+        nameof(PlanSummary), nameof(SupportsPlan), nameof(PlanLocked),
         nameof(Recording), nameof(Opening), nameof(Locked), nameof(Folder), nameof(HasFolder), nameof(FolderShort), nameof(FreeText), nameof(FreeTone),
         nameof(FolderError), nameof(FolderErrorVisible), nameof(Prefix), nameof(Height), nameof(FormatKnown),
         nameof(Is1080), nameof(Is720), nameof(FormatPending), nameof(FormatError),

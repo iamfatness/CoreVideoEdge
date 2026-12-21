@@ -67,3 +67,43 @@ TEST(IsoConform, A360pRampFrameIsScaledIntoTheFullSizeFile) {
   EXPECT_EQ(static_cast<int>(nv12[0]), 200);
   EXPECT_EQ(static_cast<int>(nv12[1920 * 1080 - 1]), 200);
 }
+
+TEST(IsoDisk, TwoHourBoundaryAndOneByteShort) {
+  constexpr std::uint64_t required = 165875483648;
+  const auto exact = estimateDisk(required, 8, {}, {120, 0});
+  EXPECT_EQ(exact.bytesPerSecond, 18192000ull);
+  EXPECT_EQ(exact.requiredBytes, required);
+  EXPECT_EQ(exact.reserveBytes, 2147483648ull);
+  EXPECT_EQ(exact.remainingSeconds, 9000ull);
+  EXPECT_TRUE(exact.refusal.empty());
+  EXPECT_FALSE(estimateDisk(required - 1, 8, {}, {120, 0}).refusal.empty());
+  EXPECT_EQ(estimateDisk(required, 8, {}, {120, 0}, 36384000).remainingSeconds, 4500ull);
+  EXPECT_EQ(estimateDisk(required, 8, {}, {120, 0}, 1).remainingSeconds, 9000ull);
+}
+
+TEST(IsoDisk, DurationUncheckedAndReserveFloor) {
+  const auto basic = estimateDisk(10915200000ull, 8, {});
+  EXPECT_TRUE(basic.refusal.empty());
+  EXPECT_EQ(basic.requiredBytes, 10915200000ull);
+  EXPECT_EQ(basic.remainingSeconds, 481ull);
+  const auto reserve = estimateDisk(4000000000ull, 1, {}, {10, 4000000000ull});
+  EXPECT_FALSE(reserve.refusal.empty());
+  EXPECT_EQ(reserve.remainingSeconds, 0ull);
+  EXPECT_EQ(reserve.reserveBytes, 4000000000ull);
+  EXPECT_FALSE(reserve.warning.empty());
+  IsoWriterSettings fast;
+  fast.videoBitrateMbps = 50;
+  EXPECT_EQ(estimateDisk(100000000000ull, 8, fast, {10, 0}).reserveBytes, 3011520000ull);
+}
+
+TEST(IsoDisk, InvalidAndOverflowingInputsFailClosed) {
+  EXPECT_FALSE(estimateDisk(UINT64_MAX, 0, {}).refusal.empty());
+  EXPECT_FALSE(estimateDisk(UINT64_MAX, 9, {}).refusal.empty());
+  EXPECT_FALSE(estimateDisk(UINT64_MAX, 8, {}, {UINT64_MAX, 1}).refusal.empty());
+  EXPECT_FALSE(estimateDisk(UINT64_MAX, 8, {}, {1, UINT64_MAX}).refusal.empty());
+  for (const auto* bad : {"-1", "0.01", "1e20", "false", "null"}) {
+    auto json = corevideo::rpc::Json::parse(std::string("{\"plannedMinutes\":") + bad + "}");
+    ASSERT_TRUE(json);
+    EXPECT_FALSE(readPlan(*json).valid);
+  }
+}

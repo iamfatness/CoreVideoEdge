@@ -45,6 +45,7 @@ add_library(edge_core STATIC
   src/edge/RecoveryCatalog.cpp
   src/edge/MediaTools.cpp
   src/edge/RecoveryJob.cpp
+  src/edge/RecordingCapacity.cpp
   src/edge/EdgeConfig.cpp
   src/edge/CommsRelay.cpp
   src/edge/PreviewPublisher.cpp
