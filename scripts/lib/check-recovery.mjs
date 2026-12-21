@@ -115,6 +115,12 @@ export async function checkRecovery(exe, profile, original, takeId, check) {
         assert.equal(file.sha256, before[file.file]);
         assert.equal(file.sha256, copied[file.file]);
         assert.ok(file.inputWidth > 0 && file.inputHeight > 0 && file.source.tracks.length === 2);
+        assert.ok(Number.isSafeInteger(file.encoderBacklogPeak) && Number.isSafeInteger(file.cadenceSkipped));
+        for (const track of file.source.tracks) {
+          assert.ok(track.decoded && track.durationUs > 0 && Number.isSafeInteger(track.startUs));
+          assert.equal(track.durationUs, track.endpointUs - track.startUs);
+          if (track.format.codec_type === 'video') assert.ok(track.format.avg_frame_rate);
+        }
       }
       assert.equal((await copy(backup)).status, 'verified');
       assert.deepEqual(await hashes(backup), copied);

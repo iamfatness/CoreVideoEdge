@@ -4,9 +4,9 @@
 
 ## Before selecting a beta ID
 
-1. Verify the integrated commit on main. Check each Windows CI step and the actual C++, C# and JavaScript CodeQL analyses on that commit. Confirm alerts 1–29 are fixed and review all remaining security results. A zero PR result cannot close a main alert.
+1. Verify the integrated commit on main. Check the targeted miniaudio regression, each Windows CI step and the actual C++, C# and JavaScript CodeQL analyses on that commit. Confirm alerts 1–29 are fixed and review all remaining security results. A zero PR result cannot close a main alert.
 2. Use a clean local trial from that commit on a disposable Windows x64 machine. Verify runtime redistribution rights, current runtime patches and the SDK bin inventory. Verify executable identities, test the previous verified installer, clean install, locked upgrade refusal, upgrade, settings and recording preservation, rollback into a new empty directory and uninstall. Exercise the installed fake engine and desktop. Keep new incomplete sessions isolated from older versions. The hosted SDK-free fixtures check installer behavior only.
-3. Complete the recording, interruption, recovery, load, hour, authorized full-show Zoom and actual Pro receiver checks. Record the agreed drift limits, exact profile, independent recording, editorial import, diagnostics policy, exceptions and separate engineering and production decisions privately. Stop if any gate fails or evidence is missing.
+3. Complete the recording, interruption, recovery, load, hour, authorized full-show Zoom and actual Pro receiver checks. Use the [paired slate worksheet](PAIRED-SLATES.md) to compare actual media. Record the agreed drift limits, exact profile, independent recording, editorial import, diagnostics policy, exceptions and separate engineering and production decisions privately. Stop if any gate fails or evidence is missing.
 4. Only after approval choose an unused test-beta-YYYY-MM-DD-sha7 identifier. Check local tags, remote tags, published releases and drafts. Build from the exact clean commit with the explicit signing option in the [README](../README.md). Never reuse a failed ID.
 
 ## Verify signed files

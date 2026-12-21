@@ -24,6 +24,19 @@ TEST(MediaTools, NeitherAStreamHeaderNorOneTrackIsVerification) {
   EXPECT_FALSE(result.verified());
 }
 
+TEST(MediaTools, DurationUsesFirstPresentationTimeAndOmitsUnknownMeasurements) {
+  MediaResult result;
+  result.tracks.push_back({0, "video", "h264", 900000, 12, true});
+  result.tracks.back().startUs = 500000;
+  result.tracks.push_back({1, "audio", "aac", -1, 0, false});
+  const auto summary = result.summary();
+  const auto& tracks = summary.get("tracks")->asArray();
+  EXPECT_EQ(tracks.front().getNumber("startUs"), 500000);
+  EXPECT_EQ(tracks.front().getNumber("durationUs"), 400000);
+  EXPECT_EQ(tracks.front().getNumber("endpointUs"), 900000);
+  EXPECT_FALSE(tracks.back().get("durationUs"));
+}
+
 TEST(MediaTools, MissingOrCancelledToolDoesNotPass) {
   std::atomic<bool> cancelled{false};
   MediaTools tools(cancelled);

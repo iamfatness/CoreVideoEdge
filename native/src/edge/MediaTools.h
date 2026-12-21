@@ -14,6 +14,7 @@ struct TrackResult {
   std::uint64_t frames = 0;
   bool decoded = false;
   rpc::Json descriptor;
+  std::int64_t startUs = 0;
 };
 
 struct MediaResult {

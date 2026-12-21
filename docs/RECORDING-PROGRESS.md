@@ -218,6 +218,12 @@ The CPU SRT retry used another directory on the same volume outside the synced w
 
 An SDK-free isolated node held backup readback for ten seconds with a partial file open. A new synthetic two-source take began in 630 ms. The old job returned cancelled, removed its temporary file and published neither a file nor a report. Both new writers advanced without reported loss and all hashes in the prior take were unchanged. Repeat with a secondary drive disconnect. The new cross-tab strip displays the current phase, timer, usable minutes and highest-priority writer issue with the first observed time. Verify its operation in the installed app.
 
+### Timing handoff
+
+The media summary now distinguishes first decoded presentation, last endpoint and the span between them. It also retains the probed average frame rate, skipped cadence, preroll and peak encoder backlog in handoff evidence. The updated SDK build passed 151 native and 212 managed tests. The [paired slate worksheet](PAIRED-SLATES.md) compares operator-entered Edge and Pro measurements using the supplied limits. Eleven harness tests passed. A separate command-line test produced the expected +200 µs final video drift, detected an excessive middle mark and preserved an existing report. No live offsets or tolerances are inferred from the example.
+
+The two-source 720p30 recovery and handoff check measured the first file from zero through 10,066,667 µs of video and 10,069,333 µs of audio. All file rows passed the duration and cadence checks. Both originals remained unchanged through remux, byte copy, retry and mismatch refusal. Five paired slates had 40.3 ms worst skew and zero camera spread.
+
 ## 11 · Support export
 
 Managed tests passed 207 cases after adding the diagnostic snapshot. A fixture embedded canaries in roster, account, URL, meeting, device, relay, warning and marker fields. Only summary.txt and diagnostics.json were archived. Both files matched their preview. Verify the installed UI and retention policy before distribution.

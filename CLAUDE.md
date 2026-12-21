@@ -16,6 +16,10 @@ file in the same change as any substantive work.
 - Export only an explicit preview of SupportSnapshot. Test the archive with
   seeded private fields. Never attach node logs, configurations or take reports.
 
+- Compare Edge and Pro marks with scripts/compare-slates.mjs and
+  docs/PAIRED-SLATES.md. Keep input and report private. Use the agreed
+  tolerances. Entered times alone do not prove a rehearsal took place.
+
 - Use backup-take for a verified byte copy of a closed session and recover-copy
   for a remux. Keep the original manifest unchanged. Record marker acceptances
   as queued until journaled. Keep take-report.json private. A hash match alone

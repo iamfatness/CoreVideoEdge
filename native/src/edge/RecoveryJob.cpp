@@ -201,7 +201,8 @@ void RecoveryJob::run() {
       for (const auto& entry : manifest.get("isos")->asArray()) {
         if (entry.getString("file") != name) continue;
         for (auto key : {"bytes","videoFrames","videoLost","videoDropped","audioSamples","audioLostPackets",
-                         "inputWidth","inputHeight","silenceSamples","cadenceRepeats","heldRepeats"})
+                         "inputWidth","inputHeight","silenceSamples","cadenceRepeats","cadenceSkipped",
+                         "heldRepeats","prerollFrames","encoderBacklogPeak"})
           if (const auto* value = entry.get(key); value && value->isNumber()) row.emplace(key, *value);
       }
       if (decoded.verified()) {

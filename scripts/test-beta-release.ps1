@@ -74,7 +74,7 @@ if (!$VerifyRemote) {
       throw "Integrated CodeQL evidence missing or failed for $language"
     }
   }
-  foreach ($name in 'windows','Analyze (c-cpp)','Analyze (csharp)','Analyze (javascript-typescript)') {
+  foreach ($name in 'windows','miniaudio','Analyze (c-cpp)','Analyze (csharp)','Analyze (javascript-typescript)') {
     $matchesForCheck = @($checks.check_runs | Where-Object { $_.name -ceq $name -and $_.app.slug -eq 'github-actions' })
     if (!$matchesForCheck.Count -or @($matchesForCheck | Where-Object conclusion -ne 'success').Count) {
       throw "Missing or failed integrated check $name"

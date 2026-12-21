@@ -143,10 +143,16 @@ struct FrameReader {
         if (std::sscanf(line.c_str(), "#tb 0: %d/%d", &num, &den) != 2 || num <= 0 || den <= 0) return false;
       } else if (!line.starts_with("#")) {
         long long pts = 0, duration = 0;
-        if (!den || std::sscanf(line.c_str(), " 0, %*d, %lld, %lld,", &pts, &duration) != 2 || duration <= 0)
+        if (!den || std::sscanf(line.c_str(), " 0, %*lld, %lld, %lld,", &pts, &duration) != 2 || duration <= 0)
           return false;
         const double end = (static_cast<double>(pts) + duration) * num * 1e6 / den;
         if (end <= 0 || end > 9e15 || end < track.endpointUs - 1) return false;
+        if (!track.frames) {
+          const double start = static_cast<double>(pts) * num * 1e6 / den;
+          if (start < -9e15 || end - start > 9e15) return false;
+          track.startUs = std::llround(start);
+        }
+        if (end - track.startUs > 9e15) return false;
         track.endpointUs = std::llround(end);
         ++track.frames;
       }
@@ -175,7 +181,7 @@ MediaResult MediaTools::decode(const fs::path& path) const {
   if (!localTakePath(path)) return result;
   std::string body;
   if (!capture(probe_, mediaInput(path) +
-      L"-show_entries stream=index,codec_name,codec_type,width,height,sample_rate,channels -of json", cancel_, body))
+      L"-show_entries stream=index,codec_name,codec_type,width,height,avg_frame_rate,sample_rate,channels -of json", cancel_, body))
     return result;
   const auto info = Json::parse(body);
   const auto* streams = info ? info->get("streams") : nullptr;
@@ -254,7 +260,12 @@ Json MediaResult::summary() const {
   Json::Array items;
   for (const auto& t : tracks) {
     Json::Object track{{"format", t.descriptor}, {"decoded", t.decoded}, {"frames", static_cast<double>(t.frames)}};
-    if (t.endpointUs >= 0) track.emplace("endpointUs", static_cast<double>(t.endpointUs));
+    if (t.frames && t.endpointUs >= 0) {
+      track.emplace("startUs", static_cast<double>(t.startUs));
+      track.emplace("endpointUs", static_cast<double>(t.endpointUs));
+      // Span on the presentation timeline. Gaps still need editorial review.
+      track.emplace("durationUs", static_cast<double>(t.endpointUs - t.startUs));
+    }
     items.emplace_back(std::move(track));
   }
   return Json::Object{{"status", verified() ? "verified" : tracks.empty() ? "unreadable" : "partial"},

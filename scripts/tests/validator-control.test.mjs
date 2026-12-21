@@ -1,3 +1,4 @@
+import { evaluatePairedSlates } from '../lib/paired-slates.mjs';
 import { growth } from '../lib/recording-resources.mjs';
 import { compareSlates, flashDetector, flashPictures } from '../lib/slate-analysis.mjs';
 import test from 'node:test';
@@ -108,4 +109,43 @@ test('resource review excludes warmup and catches growth and incomplete windows'
   assert.equal(growth(samples,0,3600000).warnings[0].monotonic, true);
   for (const s of samples.slice(600)) s.processes[0].handles = 23;
   assert.equal(growth(samples,0,3600000).warnings.length, 2);
+});
+
+function pairedWorksheet() {
+  const times = offset => Object.fromEntries(['start','middle','end'].map((name,i) =>
+    [name, {videoUs:offset + i*10000000, audioUs:offset + i*10000000 + 750}]));
+  return {schemaVersion:1, expectedSlots:[1,3], limits:{avUs:2000, cameraUs:5000, driftUs:1000},
+    pairs:[{slot:3, edge:times(3000), pro:times(903000)}, {slot:1, edge:times(0), pro:times(900000)}]};
+}
+
+test('paired slates preserve recorder offset and detect intermediate drift and spread', () => {
+  const input = pairedWorksheet();
+  let report = evaluatePairedSlates(input);
+  assert.ok(report.withinLimits);
+  assert.equal(report.pairs[0].slot, 1);
+  assert.equal(report.pairs[0].observations.end.videoOffsetUs, 900000);
+  assert.equal(report.pairs[0].observations.end.audioDriftUs, 0);
+  assert.equal(report.cameraSpreadUs.middle.edge, 3000);
+  input.pairs[0].pro.middle.videoUs += 1000;
+  assert.ok(evaluatePairedSlates(input).withinLimits);
+  input.pairs[0].pro.middle.videoUs += 2000;
+  report = evaluatePairedSlates(input);
+  assert.equal(report.withinLimits, false);
+  assert.ok(report.failures.includes('S3 middle video drift'));
+  assert.ok(report.failures.includes('S3 middle Pro A/V'));
+  assert.ok(report.failures.includes('pro middle camera spread'));
+});
+
+test('slate comparison requires exact, complete, increasing data and supplied limits', () => {
+  for (const edit of [
+    i => delete i.limits, i => i.pairs.pop(), i => i.pairs[1].slot = 3,
+    i => i.expectedSlots[0] = 3, i => delete i.pairs[0].edge.middle.audioUs,
+    i => i.pairs[0].edge.start.videoUs = -1, i => i.pairs[0].pro.end.audioUs = 100,
+    i => i.pairs[0].edge.end.audioUs = null, i => i.limits.avUs = 0.5,
+    i => i.pairs[0].guest = 'private'
+  ]) {
+    const input = pairedWorksheet();
+    edit(input);
+    assert.throws(() => evaluatePairedSlates(input));
+  }
 });
