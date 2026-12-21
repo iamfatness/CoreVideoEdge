@@ -100,6 +100,23 @@ async function scenario(stage) {
     assert.ok((await client.send('quit')).ok);
     child.stdin.end();
   });
+  if (stage === 'capture' && process.argv.includes('--copy-full')) {
+    const target = mkdtempSync(join(root, 'full-'));
+    env.COREVIDEO_FFMPEG_DIR = process.env.COREVIDEO_FFMPEG_DIR;
+    assert.ok(env.COREVIDEO_FFMPEG_DIR, 'Set COREVIDEO_FFMPEG_DIR to a trusted FFmpeg 8 folder');
+    env.EDGE_LAB_STALL = 'copy-full';
+    await run(async (client, until, child) => {
+      assert.ok((await client.send('list-recovery', {root:original})).ok);
+      const start = await client.send('recover-copy', {takeId, destination:target});
+      assert.ok(start.ok);
+      await until(s => s.mediaJob?.jobId === start.jobId && s.mediaJob.status === 'partial' &&
+        s.mediaJob.files.length === 2 && s.mediaJob.files.every(f => f.status === 'remux-failed'));
+      assert.ok((await client.send('quit')).ok);
+      child.stdin.end();
+    });
+    assert.deepEqual(readdirSync(target), []);
+    console.log('PASS injected short write and disk-full error, no output published');
+  }
   assert.deepEqual(await hashes(original), before);
   console.log('PASS', stage, 'two restarts, one pending take, original hashes unchanged');
 }

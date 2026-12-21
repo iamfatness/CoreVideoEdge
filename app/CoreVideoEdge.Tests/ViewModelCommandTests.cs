@@ -86,6 +86,37 @@ public sealed class ViewModelCommandTests
         Assert.Equal(2, node.Sent.Count);
     }
 
+    [Fact]
+    public async Task VerifyUsesTheCatalogIdAndTracksASeparateJob()
+    {
+        var (vm, node, _) = Make();
+        var recovery = vm.Record.Recovery;
+        node.Reply = cmd => cmd == "list-recovery"
+            ? new(true, null, new RecoveryListing([
+                new RecoveryTake(@"D:\Source", "incomplete", "A", ["ISO-01-Test.mp4"], null, null, false)
+              ], 0, 0, false))
+            : new(true, null, JobId: "job-1");
+        vm.Apply(EdgeState.Parse("""{"capabilities":{"recoveryCatalog":1,"mediaJobs":1}}"""));
+        await recovery.Verify.ExecuteAsync();
+        Assert.Equal("""{"cmd":"verify-take","takeId":"A"}""", node.Sent.Last());
+        Assert.False(recovery.Refresh.CanExecute(null));
+        await recovery.CancelJob.ExecuteAsync();
+        Assert.Equal("""{"cmd":"cancel-job","jobId":"job-1"}""", node.Sent.Last());
+        Assert.True(recovery.JobRunning);
+        vm.Apply(EdgeState.Parse("""
+            {"capabilities":{"recoveryCatalog":1,"mediaJobs":1},
+            "mediaJob":{"jobId":"job-1","takeId":"A","operation":"verify-take","status":"partial",
+              "files":[{"file":"ISO-01-Test.mp4","status":"partial",
+                         "source":{"status":"partial","tracks":[{"decoded":true,"frames":8,
+                                "endpointUs":250000,"format":{"codec_type":"video"}}]}}]}}
+            """));
+        Assert.False(recovery.JobRunning);
+        Assert.True(recovery.Verify.CanExecute(null));
+        Assert.Contains("video", recovery.JobText);
+        Assert.Contains("partial", recovery.JobText);
+        Assert.False(recovery.HasCopy);
+    }
+
     // Serializes exactly like EdgeNodeClient.SendAsync (minus the id).
     private sealed class RecordingNode : INodeChannel
     {

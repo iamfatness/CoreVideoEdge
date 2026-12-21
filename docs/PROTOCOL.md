@@ -345,3 +345,15 @@ When capabilities.recoveryCatalog is 1, list-recovery returns a recovery object 
 The result contains takes, skippedLocked, rejected and truncated. Each item has directory, indexed and status. Status can be incomplete, unavailable, identity-conflict, legacy, orphan or closed. Items can include takeId, files, slots, manifest, temporaryManifest, events, lastEventMs and warning. A torn tail or malformed event ends replay at the valid prefix. lastEventMs describes a journal observation only. A closed take still needs media verification. Defer changes only the current selection.
 
 The reader limits a scan to 128 take entries, 2048 children per directory, 32 ISO files per take, 64 KiB per event and a 1 MiB final response. A partial list is flagged. Only one scan runs at once and a 45 s deadline returns an error without granting file access.
+
+### Verification and recovery copies
+
+With capabilities.mediaJobs equal to 1, first call list-recovery. Use a returned takeId with verify-take or recover-copy. Legacy and orphan selections use temporary inspection IDs. Refresh after any change. An inaccessible drive, ambiguous ID, missing ownership evidence on a registered take, active writer or redirected path prevents work.
+
+For recover-copy also provide destination, an existing local folder outside the original take. Ensure there is room for every file plus headroom. The node creates a new temporary file for each ISO, remuxes the streams and decodes the result before publishing under the original leaf name. It refuses collisions. Already verified and published files survive a later failure or cancellation. Choose a fresh folder to retry. This is a playback copy, not an independent backup.
+
+The immediate result contains jobId. The separate mediaJob state shows operation, takeId, jobId, status, optional current file, completed files and a message. Running phases are queued, decoding, remuxing and checking-copy. Terminal outcomes are verified, partial, failed, cancelled or unavailable. Use cancel-job with the current jobId. Wait for terminal state before retrying. Recording takes priority and cancels background work.
+
+Each source and copy result reports tracks with probed format, decoded flag, frame count and endpointUs when observed. Each endpoint comes from the last decoded presentation timestamp plus duration. An interrupted take can pass decode and still have missing time. Files with no readable tracks or a missing audio or video track cannot pass. The original journal and manifest stay unchanged.
+
+Install a trusted matching pair of FFmpeg and FFprobe 8 executables separately and set COREVIDEO_FFMPEG_DIR to their absolute local bin directory before starting Edge. Use the installed binaries directly, outside any recording folder. Launchers and symlinks are unsupported. Missing or incompatible tools produce Verification unavailable. No third-party media executables are bundled.

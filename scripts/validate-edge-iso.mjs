@@ -17,6 +17,7 @@
 //   6. no ISO arrival was lost; frame count matches the source rate
 //   7. (fake) the synthetic clap lines up: A/V inside each ISO, and across ISOs
 
+import { checkRecovery } from './lib/check-recovery.mjs';
 import { spawn } from 'node:child_process';
 import { setTimeout as delay } from 'node:timers/promises';
 import { Control, DiagnosticTail, runTool } from './lib/validator-control.mjs';
@@ -47,6 +48,8 @@ const crashNode = fake && args['crash-node'] === 'true';
 if ((args['crash-node'] || args['fail-manifest']) && (!fake || (crashNode && failManifest)))
   throw new Error('Select one fault per fake-engine run only.');
 if (crashNode && !(seconds >= 10)) throw new Error('Use at least 10 seconds for the crash test.');
+const recoverTest = args['recover-test'] === 'true';
+if (recoverTest && !fake) throw new Error('Use recovery drills with synthetic inputs only.');
 const roomStayMs = 4000;
 const roomMoveAtMs = 6000 + Math.round(seconds * 400);  // after join; lands inside the take
 const feeds = args.feeds ? String(args.feeds) : '';  // ndi | srt: live feeds to Pro, verified by a receiver
@@ -387,6 +390,7 @@ async function main() {
     const manifest = JSON.parse(readFileSync(join(rec.sessionDir, 'manifest.json'), 'utf8'));
     checkJournal(rec.sessionDir, manifest, 'interrupted');
     await scanAfterRestart('incomplete');
+    if (recoverTest) await checkRecovery(exe, env, rec.sessionDir, manifest.takeId, check);
     check(manifest.complete === false, 'interrupted take remains marked incomplete');
     for (const stream of rec.streams) {
       const probe = ffprobe(stream.path);
@@ -452,6 +456,7 @@ async function main() {
   const manifest = JSON.parse(readFileSync(join(dir, 'manifest.json'), 'utf8'));
   checkJournal(dir, manifest, failManifest ? 'incomplete' : 'closed');
   if (failManifest) await scanAfterRestart('incomplete');
+  if (recoverTest) await checkRecovery(exe, env, dir, manifest.takeId, check);
   if (failManifest) {
     check(manifest.complete === false && /manifest\.json/.test(rec.warning), 'original incomplete manifest and operator warning preserved');
   } else {

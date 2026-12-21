@@ -111,6 +111,7 @@ int EdgeController::run() {
     tick();
     publishState();
   }
+  if (mediaJob_) mediaJob_->cancel = true;
   if (cancelScan_) {
     *cancelScan_ = true;
     pollScan();
@@ -179,6 +180,18 @@ void EdgeController::handleCommand(const std::string& line) {
     error = cmdSetFeeds(c);
   } else if (cmd == "set-record-format") {
     error = cmdRecordFormat(c);
+  } else if (cmd == "verify-take" || cmd == "recover-copy") {
+    error = startMediaJob(c);
+    if (error.empty()) {
+      output_(Json(Json::Object{{"type","result"}, {"ok",true}, {"id",id},
+                                {"jobId",mediaJob_->id}}).stringify(), false);
+      publishState(true);
+      return;
+    }
+  } else if (cmd == "cancel-job") {
+    if (!mediaJob_ || mediaJob_->id != c.getString("jobId") || mediaJob_->done)
+      error = "Job no longer active.";
+    else mediaJob_->cancel = true;
   } else if (cmd == "list-recovery") {
     error = startScan(id, c.getString("root", recordFolder_));
     if (error.empty()) return;
@@ -410,6 +423,8 @@ std::string EdgeController::cmdRecordStart() {
     return "Could not format the recording ID.";
   if (!take_.open(takeId, slots, steadyNow100ns()))
     return "Could not reserve the requested slots.";
+  if (mediaJob_) mediaJob_->cancel = true;
+  recoveryCatalog_ = Json();
   if (cancelScan_) *cancelScan_ = true;
   cancelOpen_ = false;
   request.takeId = take_.key().id;
@@ -857,9 +872,37 @@ void EdgeController::handleNotice(const EngineNotice& notice) {
   markDirty();
 }
 
+std::string EdgeController::startMediaJob(const Json& command) {
+  if (take_.busy()) return "Wait for recording to finish.";
+  if (scan_.valid() || (mediaJob_ && !mediaJob_->done)) return "Wait for the current job.";
+  const auto expected = command.getString("takeId");
+  const auto* rows = recoveryCatalog_.get("takes");
+  if (!rows || expected.empty()) return "Refresh and select a take first.";
+  const Json* selected = nullptr;
+  for (const auto& row : rows->asArray()) {
+    if (row.getString("takeId") != expected) continue;
+    if (selected) return "Multiple takes have this ID. Check the original folder.";
+    selected = &row;
+  }
+  if (!selected || selected->getString("status") == "identity-conflict" ||
+      selected->getString("status") == "unavailable") return "Take unavailable. Check the drive and refresh.";
+  const auto destination = command.getString("destination");
+  if (command.getString("cmd") == "recover-copy" && (destination.empty() || destination.size() > 4096))
+    return "Select a destination for recovered files.";
+  if (command.getString("cmd") == "verify-take" && command.get("destination"))
+    return "Verification cannot write to a destination.";
+  auto job = std::make_shared<RecoveryJob>(std::to_string(++mediaSequence_), *selected, destination);
+  if (!RecoveryJob::submit(job)) return "Could not launch media job.";
+  mediaJob_ = std::move(job);
+  mediaRunning_ = true;
+  return {};
+}
+
 std::string EdgeController::startScan(const std::string& id, const std::string& root) {
   if (take_.busy()) return "Wait for the current take to finish.";
   if (scan_.valid()) return "A recovery scan is already in progress.";
+  if (mediaJob_ && !mediaJob_->done) return "Wait for the current media job.";
+  recoveryCatalog_ = Json();
   // The task holds no controller references. A stalled volume cannot delay
   // recording, shutdown or a command result. Only one scan can be outstanding.
   using Task = std::packaged_task<Json()>;
@@ -897,6 +940,17 @@ void EdgeController::pollScan() {
   try {
     auto catalog = scan_.get();
     if (!scanAnswered_) {
+      auto catalogData = catalog.asObject();
+      auto entries = catalogData.at("takes").asArray();
+      for (auto& item : entries) {
+        if (!item.getString("takeId").empty()) continue;
+        auto entry = item.asObject();
+        entry["takeId"] = "inspection-" + std::to_string(++mediaSequence_);
+        item = Json(std::move(entry));
+      }
+      catalogData["takes"] = Json(std::move(entries));
+      catalog = Json(std::move(catalogData));
+      recoveryCatalog_ = catalog;
       auto line = Json(Json::Object{{"type","result"}, {"id", scanRequest_}, {"ok", true},
                                     {"recovery", std::move(catalog)}}).stringify();
       if (line.size() > 1024 * 1024) reply(scanRequest_, "Too many items. Select a single take folder.");
@@ -909,6 +963,10 @@ void EdgeController::pollScan() {
 
 void EdgeController::tick() {
   pollScan();
+  if (mediaRunning_) {
+    if (mediaJob_->done) mediaRunning_ = false;
+    markDirty();
+  }
   const auto now = Clock::now();
   if (phase_ == Phase::Authenticating && now - phaseSince_ > kAuthTimeout) {
     fail("Timed out waiting for Zoom Meeting SDK authentication.");
@@ -987,7 +1045,8 @@ Json EdgeController::buildState() const {
       {"recordFolder", recordFolder_},
       {"filePrefix", filePrefix_},
   };
-  state.emplace("capabilities", Json::Object{{"recordingLifecycle", 1}, {"recoveryCatalog", 1}});
+  state.emplace("capabilities", Json::Object{{"recordingLifecycle", 1}, {"recoveryCatalog", 1}, {"mediaJobs", 1}});
+  if (mediaJob_) state.emplace("mediaJob", mediaJob_->state());
   state.emplace("engineOn", engineOn_);
   {
     const auto srt = feeds_.srt();

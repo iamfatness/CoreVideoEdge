@@ -5,6 +5,11 @@ file in the same change as any substantive work.
 
 ## Scope
 
+- Media tools run only from the operator's configured COREVIDEO_FFMPEG_DIR.
+  Never resolve an executable from a take directory or remux in place.
+  Exercise the synthetic validator with --recover-test and the isolated lab
+  with --copy-full. Check both tracks and preserve all original bytes.
+
 - Use the read-only recovery catalog for discovery. Never treat a lock
   filename, a journal timestamp or a closed manifest as playback evidence.
   Re-run the isolated synthetic interruption drills after changing ownership,

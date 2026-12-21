@@ -51,7 +51,7 @@ public partial class App : Application
             var startFolder = start is null ? null : await window.StorageProvider.TryGetFolderFromPathAsync(start);
             var picked = await window.StorageProvider.OpenFolderPickerAsync(new FolderPickerOpenOptions
             {
-                Title = "Choose the ISO record folder",
+                Title = "Choose a folder",
                 AllowMultiple = false,
                 SuggestedStartLocation = startFolder,
             });

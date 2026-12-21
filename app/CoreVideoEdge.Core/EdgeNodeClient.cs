@@ -14,7 +14,7 @@ public sealed record RecoveryTake(string Directory, string Status, string? TakeI
 
 public sealed record RecoveryListing(RecoveryTake[] Takes, int SkippedLocked, int Rejected, bool Truncated);
 
-public sealed record EdgeCommandResult(bool Ok, string? Error, RecoveryListing? Recovery = null);
+public sealed record EdgeCommandResult(bool Ok, string? Error, RecoveryListing? Recovery = null, string? JobId = null);
 
 // Runs corevideo-edge.exe as a child process and speaks its JSON-line control
 // API (docs/PROTOCOL.md). The node owns all real work; this class only
@@ -141,7 +141,9 @@ public sealed class EdgeNodeClient : IAsyncDisposable
                         {
                             var listing = root.TryGetProperty("recovery", out var catalog)
                                 ? catalog.Deserialize<RecoveryListing>(JsonSerializerOptions.Web) : null;
-                            tcs.TrySetResult(new EdgeCommandResult(ok, error, listing));
+                            var jobId = root.TryGetProperty("jobId", out var job) && job.ValueKind == JsonValueKind.String
+                                ? job.GetString() : null;
+                            tcs.TrySetResult(new EdgeCommandResult(ok, error, listing, jobId));
                         }
                         catch (JsonException)
                         {

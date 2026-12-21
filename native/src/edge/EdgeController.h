@@ -10,6 +10,7 @@
 // placeholder (CoreVideo Pro docs/reference/honest-reporting.md).
 
 #include "edge/EdgeConfig.h"
+#include "edge/RecoveryJob.h"
 #include "edge/EngineSupervisor.h"
 #include "edge/IsoSession.h"
 #include "edge/TakeLifecycle.h"
@@ -78,6 +79,11 @@ class EdgeController {
   void pollTake();
   std::string startScan(const std::string& id, const std::string& root);
   void pollScan();
+  std::string startMediaJob(const rpc::Json& command);
+  std::uint64_t mediaSequence_ = 0;
+  rpc::Json recoveryCatalog_;
+  std::shared_ptr<RecoveryJob> mediaJob_;
+  bool mediaRunning_ = false;
   std::shared_ptr<std::atomic<bool>> cancelScan_;
   std::future<rpc::Json> scan_;
   std::string scanRequest_;

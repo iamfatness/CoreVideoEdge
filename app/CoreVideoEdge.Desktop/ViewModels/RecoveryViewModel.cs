@@ -4,6 +4,8 @@ public sealed class RecoveryViewModel : ObservableObject
 {
     private readonly MainViewModel _main;
     private bool _scanning;
+    private bool _requesting;
+    private MediaJobState? _job;
     private bool _wasBusy;
     private bool _checked;
     private bool _supported;
@@ -14,19 +16,85 @@ public sealed class RecoveryViewModel : ObservableObject
     public RecoveryViewModel(MainViewModel main)
     {
         _main = main;
+        Verify = new AsyncCommand(() => StartJobAsync(false), main.ReportError, () => CanVerify);
+        Recover = new AsyncCommand(() => StartJobAsync(true), main.ReportError, () => CanVerify);
+        CancelJob = new AsyncCommand(CancelAsync, main.ReportError, () => JobRunning);
+        OpenCopy = new RelayCommand(() => _main.Shell.OpenFolder(_job!.Destination!),
+            () => CanScan && HasCopy);
         Refresh = new AsyncCommand(() => ScanAsync(false), main.ReportError, () => CanScan);
         Inspect = new AsyncCommand(() => ScanAsync(true), main.ReportError, () => CanScan);
         Open = new RelayCommand(() => _main.Shell.OpenFolder(Selected!.Directory),
             () => CanScan && Selected is { Status: not ("unavailable" or "identity-conflict") });
         Defer = new RelayCommand(() => { Selected = null; Message = "Deferred. Refresh to inspect the take again."; },
-            () => Selected is not null);
+            () => Selected is not null && !JobRunning);
     }
 
     public AsyncCommand Refresh { get; }
     public AsyncCommand Inspect { get; }
     public RelayCommand Open { get; }
     public RelayCommand Defer { get; }
-    private bool CanScan => _supported && !_scanning && !_wasBusy && !_main.IsLost;
+    public AsyncCommand Verify { get; }
+    public AsyncCommand Recover { get; }
+    public AsyncCommand CancelJob { get; }
+    public RelayCommand OpenCopy { get; }
+    private bool CanScan => _supported && !_requesting && !JobRunning && !_scanning && !_wasBusy && !_main.IsLost;
+    private bool CanVerify => CanScan && _main.State?.MediaJobs == true &&
+        Selected is { TakeId: not null, Files.Length: > 0, Status: not ("unavailable" or "identity-conflict") };
+    public bool JobRunning => _job?.Running == true;
+    public bool HasCopy => _job is { Destination.Length: > 0, Running: false } &&
+        _job.TakeId == Selected?.TakeId && _job.Files.Any(x => x.Status == "verified");
+    public string JobText
+    {
+        get
+        {
+            if (!_supported) return "";
+            if (_main.State?.MediaJobs != true) return "Verification requires a compatible node.";
+            if (_job is not { } job || job.TakeId != Selected?.TakeId) return "";
+            var rows = new List<string> { $"{(job.Operation == "recover-copy" ? "Recovery copy" : "Verification")} · {job.Status}" };
+            if (!string.IsNullOrEmpty(job.Message)) rows.Add(job.Message);
+            if (job.Running && job.File is not null) rows.Add(job.File);
+            foreach (var file in job.Files)
+            {
+                rows.Add($"{file.File} · {file.Status}");
+                foreach (var track in (file.Copy ?? file.Source)?.Tracks ?? [])
+                {
+                    var at = track.EndpointUs is long us ? $"{us / 1e6:F3} s" : "unknown";
+                    rows.Add($"{track.Kind} · {at} · {(track.Decoded ? "decoded" : "partial")}");
+                }
+            }
+            return string.Join("\n", rows);
+        }
+    }
+
+    private async Task StartJobAsync(bool copy)
+    {
+        var takeId = Selected?.TakeId;
+        if (takeId is null) return;
+        _requesting = true;
+        NotifyCommands();
+        try
+        {
+            var destination = copy ? await _main.Shell.PickFolderAsync(null) : null;
+            if (copy && string.IsNullOrEmpty(destination)) return;
+            if (Selected?.TakeId != takeId || _wasBusy) return;
+            var reply = copy ? await _main.SendAsync("recover-copy", new { takeId, destination })
+                             : await _main.SendAsync("verify-take", new { takeId });
+            if (!reply.Ok || reply.JobId is null) Message = reply.Error ?? "Job status unknown.";
+            else if (_main.State?.MediaJob?.JobId != reply.JobId)
+                _job = new(reply.JobId, takeId, copy ? "recover-copy" : "verify-take", "queued", "", null, destination, []);
+        }
+        finally
+        {
+            _requesting = false;
+            NotifyCommands();
+        }
+    }
+
+    private async Task CancelAsync()
+    {
+        var result = await _main.SendAsync("cancel-job", new { jobId = _job?.JobId });
+        if (!result.Ok) Message = result.Error ?? "Cancellation unconfirmed.";
+    }
     public string Message { get => _message; private set => Set(ref _message, value); }
     public IReadOnlyList<RecoveryTake> Takes { get => _takes; private set => Set(ref _takes, value); }
     public RecoveryTake? Selected
@@ -35,9 +103,7 @@ public sealed class RecoveryViewModel : ObservableObject
         set
         {
             if (!Set(ref _selected, value)) return;
-            Raise(nameof(Details));
-            Open.NotifyCanExecuteChanged();
-            Defer.NotifyCanExecuteChanged();
+            NotifyCommands();
         }
     }
 
@@ -48,10 +114,12 @@ public sealed class RecoveryViewModel : ObservableObject
         (take.TemporaryManifest ? "Manifest replacement interrupted. " : "") +
         (take.Status == "unavailable" ? "Reconnect the original drive and refresh." :
          take.Status == "identity-conflict" ? "Take IDs disagree. Inspect the original separately." :
+         _job?.TakeId == take.TakeId && _job?.Status == "verified" ? "Decode passed. Check the intended duration separately." :
          "Media unverified. Any loss is unknown.");
 
     public void Apply(EdgeState state)
     {
+        if (state.MediaJob is not null || !state.MediaJobs) _job = state.MediaJob;
         var released = _wasBusy && !state.RecordingBusy;
         _wasBusy = state.RecordingBusy;
         _supported = state.RecoveryCatalog;
@@ -62,7 +130,8 @@ public sealed class RecoveryViewModel : ObservableObject
             Selected = null;
             Takes = [];
         }
-        if (_supported && !_wasBusy && (!_checked || released))
+        if (released) _checked = false;
+        if (CanScan && !_checked)
         {
             _checked = true;
             Refresh.Execute(null);
@@ -72,6 +141,15 @@ public sealed class RecoveryViewModel : ObservableObject
 
     private void NotifyCommands()
     {
+        Raise(nameof(Details));
+        Raise(nameof(JobText));
+        Raise(nameof(JobRunning));
+        Raise(nameof(HasCopy));
+        Verify.NotifyCanExecuteChanged();
+        Recover.NotifyCanExecuteChanged();
+        CancelJob.NotifyCanExecuteChanged();
+        OpenCopy.NotifyCanExecuteChanged();
+        Defer.NotifyCanExecuteChanged();
         Refresh.NotifyCanExecuteChanged();
         Inspect.NotifyCanExecuteChanged();
         Open.NotifyCanExecuteChanged();

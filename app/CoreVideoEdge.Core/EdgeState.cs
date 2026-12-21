@@ -108,8 +108,24 @@ public sealed record EdgeComms(
     long SendErrors,
     IReadOnlyList<string> Log);
 
+public sealed record DecodedTrack(bool Decoded, long? EndpointUs, long Frames, JsonElement Format)
+{
+    public string Kind => Format.ValueKind == JsonValueKind.Object && Format.TryGetProperty("codec_type", out var kind)
+        && kind.ValueKind == JsonValueKind.String ? kind.GetString() ?? "track" : "track";
+}
+
+public sealed record DecodeSummary(string Status, DecodedTrack[] Tracks);
+public sealed record MediaJobFile(string File, string Status, DecodeSummary? Source, DecodeSummary? Copy);
+public sealed record MediaJobState(string JobId, string TakeId, string Operation, string Status, string Message,
+    string? File, string? Destination, MediaJobFile[] Files)
+{
+    public bool Running => Status is "queued" or "decoding" or "remuxing" or "checking-copy";
+}
+
 public sealed record EdgeState
 {
+    public bool MediaJobs { get; init; }
+    public MediaJobState? MediaJob { get; init; }
     public bool RecoveryCatalog { get; init; }
     public long Seq { get; init; }
     public string Version { get; init; } = "";
@@ -300,6 +316,9 @@ public sealed record EdgeState
         {
             RecoveryCatalog = root.TryGetProperty("capabilities", out var caps) &&
                 caps.ValueKind == JsonValueKind.Object && L(caps, "recoveryCatalog") == 1,
+            MediaJobs = caps.ValueKind == JsonValueKind.Object && L(caps, "mediaJobs") == 1,
+            MediaJob = root.TryGetProperty("mediaJob", out var job) && job.ValueKind == JsonValueKind.Object
+                ? job.Deserialize<MediaJobState>(JsonSerializerOptions.Web) : null,
             Seq = L(root, "seq"),
             Version = S(root, "version"),
             EngineKind = S(root, "engineKind"),

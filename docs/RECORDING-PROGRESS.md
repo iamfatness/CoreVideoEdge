@@ -11,7 +11,7 @@
 | 03 · Coordinator | Controller and desktop integrated. See local results below. Recheck emergency exit. |
 | 04 · Containment | Windows writer jobs, release checks and progress implemented. See the matrix below. Whole-volume and relay stalls remain open. |
 | 05 · Journal | Local journal, reader, four crash windows and repeat scans passed. Physical disconnect drill pending. |
-| 06 · Recovery | Pending source preservation, decode, discovery and repeat recovery checks. |
+| 06 · Recovery | Synthetic jobs verified locally. Physical drive removal and operator acceptance pending. |
 | 07 · Identity and Comms | Pending rebind tests and live recipient and room checks. |
 | 08 · Capacity | Pending measured encoder path, duration and reserve checks. |
 | 09 · Combined load | Pending concurrent relay and recording, sync, resource sampling, cycling and soak. |
@@ -101,3 +101,10 @@ The hosted [Windows job](https://github.com/iamfatness/CoreVideoEdge/actions/run
 - Hosted [Windows](https://github.com/iamfatness/CoreVideoEdge/actions/runs/50849051454) and [CodeQL](https://github.com/iamfatness/CoreVideoEdge/actions/runs/50849043117) checks passed on the journal writer at 79cb414. The reader build passed 137 native and 199 managed tests locally. The new fixtures cover legacy and orphaned files, torn and corrupt events, version and sequence errors, input size limits, missing and returning directories, temporary manifests, live owners, stale registrations and disabled controls on an older node.
 - Build the isolated lab with scripts/build-stall-lab.ps1 -Isolated and run node scripts/recovery-lab.mjs. The fake-only lab interrupted separate children during blocked open, capture, a room transition and blocked finalization. Two fresh node processes per case each discovered one pending take. SHA-256 over each original file was unchanged.
 - The regular validator also passed three-source interruption and failed manifest replacement with two restarts apiece. The second node skipped an active owner. The 16 s interrupted files decoded for 15.36 s. No full application recovery or remux acceptance is claimed. Missing directory tests do not qualify a physical drive disconnect.
+
+## 06 · Verification and recovery copies
+
+- Hosted [Windows](https://github.com/iamfatness/CoreVideoEdge/actions/runs/50850251354) and [CodeQL](https://github.com/iamfatness/CoreVideoEdge/actions/runs/50850238856) checks passed for discovery at d6201e6. The local SDK verifier build passed 139 native and 200 managed tests.
+- With matching local FFmpeg and FFprobe 8.1.1, run the validator with --recover-test. One 720p30 ISO, three interrupted 1080p30 ISOs and two ISOs with failed manifest replacement passed. Each recovery decoded both tracks of the source and remuxed copy and compared frame counts and endpoints. One interrupted video reached 15.369767 s and audio reached 15.360000 s. That measures playable media only.
+- Missing tools, an unlisted ID, a stale cancellation, a destination inside the original take, an existing destination file, an audio-only file and unreadable media were rejected or labeled partial as applicable. Cancellation and retry tests preserved original hashes. The isolated lab with --copy-full injected a short write and a disk-full error and left no published or partial output. All four interruption windows still passed.
+- Keep a physical disconnect, application restart with an operator, and editor acceptance open. No FFmpeg binaries are included. A separate verified backup and a second recorder are still required for handoff and redundancy.
