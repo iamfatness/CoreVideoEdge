@@ -22,7 +22,7 @@ public sealed record EdgeCommandResult(bool Ok, string? Error, RecoveryListing? 
 public sealed class EdgeNodeClient : IAsyncDisposable
 {
     private readonly ConcurrentDictionary<string, TaskCompletionSource<EdgeCommandResult>> _pending = new();
-    private readonly object _writeLock = new();
+    private NodeInput? _input;
     private readonly string _logPath;
     private Process? _process;
     private StreamWriter? _log;
@@ -63,6 +63,7 @@ public sealed class EdgeNodeClient : IAsyncDisposable
             RedirectStandardOutput = true,
             RedirectStandardError = true,
             CreateNoWindow = true,
+            StandardInputEncoding = new UTF8Encoding(false),
             StandardOutputEncoding = new UTF8Encoding(false),
             StandardErrorEncoding = new UTF8Encoding(false),
             WorkingDirectory = Path.GetDirectoryName(nodeExecutable)!,
@@ -74,6 +75,10 @@ public sealed class EdgeNodeClient : IAsyncDisposable
         _process.StandardInput.AutoFlush = true;
         _log.WriteLine($"--- {DateTime.Now:O} started {nodeExecutable} (fake={fakeEngine}) pid {_process.Id}");
         var process = _process;
+        _input = new NodeInput(process.StandardInput, (id, error) =>
+        {
+            if (_pending.TryRemove(id, out var pending)) pending.TrySetResult(new(false, error));
+        });
         _stdout = Task.Run(() => ReadStdout(process));
         _stderr = Task.Run(() => ReadStderr(process));
     }
@@ -87,16 +92,19 @@ public sealed class EdgeNodeClient : IAsyncDisposable
         var node = fields is null ? new JsonObject() : JsonSerializer.SerializeToNode(fields)!.AsObject();
         node["cmd"] = cmd;
         node["id"] = id;
+        var line = node.ToJsonString();
+        if (Encoding.UTF8.GetByteCount(line) > 65535)
+            return Task.FromResult(new EdgeCommandResult(false, "Command exceeds the node input limit."));
+        bool key = cmd is "comms-key" or "comms-latch" or "comms-tone";
+        bool transmit = key && node["on"] is JsonValue value && value.TryGetValue<bool>(out var on) && on;
+        bool release = cmd == "comms-release-all" || (key && !transmit);
         var tcs = new TaskCompletionSource<EdgeCommandResult>(TaskCreationOptions.RunContinuationsAsynchronously);
         _pending[id] = tcs;
-        try
-        {
-            lock (_writeLock) process.StandardInput.WriteLine(node.ToJsonString());
-        }
-        catch (Exception ex)
+        bool stop = cmd == "record-stop" && node["expectedTakeId"] is not null;
+        if (_input?.Post(id, line, release, transmit, stop) != true)
         {
             _pending.TryRemove(id, out _);
-            return Task.FromResult(new EdgeCommandResult(false, $"Could not reach the Edge node: {ex.Message}"));
+            return Task.FromResult(new EdgeCommandResult(false, "Node input unavailable. Check the current state."));
         }
         // Commands are answered within the node's loop; record-stop finalizes
         // files (bounded) and join starts the engine, so allow generous time.
@@ -161,6 +169,7 @@ public sealed class EdgeNodeClient : IAsyncDisposable
         }
         finally
         {
+            _ = _input?.CloseAsync();
             foreach (var pending in _pending.Values) pending.TrySetResult(new EdgeCommandResult(false, "The Edge node exited."));
             _pending.Clear();
             var code = process.HasExited ? process.ExitCode.ToString() : "?";
@@ -212,20 +221,11 @@ public sealed class EdgeNodeClient : IAsyncDisposable
         var process = _process;
         if (process is not null)
         {
+            if (_input is not null) await _input.CloseAsync().ConfigureAwait(false);
             if (!process.HasExited)
             {
                 // Keep both readers alive for the terminal state, even on an old
                 // node which may still be saving. Never kill on a timer.
-                await Task.Run(() =>
-                {
-                    lock (_writeLock)
-                    {
-                        try { process.StandardInput.WriteLine("{\"cmd\":\"quit\"}"); }
-                        catch (Exception ex) when (ex is IOException or InvalidOperationException) { }
-                        try { process.StandardInput.Close(); }
-                        catch (Exception ex) when (ex is IOException or InvalidOperationException) { }
-                    }
-                }).ConfigureAwait(false);
                 await process.WaitForExitAsync().ConfigureAwait(false);
             }
             await Task.WhenAll(_stdout ?? Task.CompletedTask, _stderr ?? Task.CompletedTask).ConfigureAwait(false);

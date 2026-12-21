@@ -210,8 +210,20 @@ Json scanRecovery(const fs::path& index, const fs::path& root, const std::atomic
       if (++count > maxChildren || files.size() >= 32) { truncated = true; break; }
       auto name = utf8Path(it->path().filename());
       if (!safeMediaName(name)) continue;
-      if (plainComponent(it->path()) && it->is_regular_file(ec)) files.emplace_back(std::move(name));
-      else ++rejected;
+      if (!plainComponent(it->path()) || !it->is_regular_file(ec)) { ++rejected; continue; }
+      // Job teardown is asynchronous. The node's lease can disappear while
+      // a helper still owns a writable file. Check sharing without reading
+      // media. RecoveryJob acquires fresh, lasting pins when work starts.
+      Lease media;
+      media.handle = CreateFileW(it->path().c_str(), GENERIC_READ, FILE_SHARE_READ, nullptr,
+                                 OPEN_EXISTING, FILE_FLAG_OPEN_REPARSE_POINT, nullptr);
+      if (media.handle == INVALID_HANDLE_VALUE) {
+        const auto error = GetLastError();
+        if (error == ERROR_SHARING_VIOLATION || error == ERROR_LOCK_VIOLATION) ++skipped;
+        else ++rejected;
+        return;
+      }
+      files.emplace_back(std::move(name));
     }
     if (ec) ++rejected;
     if (expected.empty() && !hasJournal && !hasManifest && files.empty() && !hasTemp) return;

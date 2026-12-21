@@ -5,6 +5,10 @@ file in the same change as any substantive work.
 
 ## Scope
 
+- Keep node stdin on the dedicated writer. A stalled pipe must leave the
+  desktop responsive and a closing client must discard queued starts. Run
+  scripts/tests/ClientShutdown only against a disposable isolated fake lab.
+
 - The miniaudio CI check compares the 29 original locations in
   docs/RECORDING-PROGRESS.md with the candidate under one pinned CodeQL
   query. Keep the baseline immutable. Verify alert closure on main separately.

@@ -86,6 +86,21 @@ TEST(RecoveryCatalog, SkipsLiveOwnerAndDeduplicatesStaleIndex) {
   EXPECT_EQ(f.single().getString("takeId"), "abcd");
 }
 
+TEST(RecoveryCatalog, SkipsWriterAfterNodeLeaseDisappears) {
+  RecoveryRoot f;
+  f.pending();
+  std::ofstream(f.dir / "take.events.jsonl") << registered;
+  std::ofstream(f.dir / ".take.lock");
+  const auto path = f.dir / "ISO-01-Test.mp4";
+  HANDLE writer = CreateFileW(path.c_str(), GENERIC_WRITE, FILE_SHARE_READ, nullptr, CREATE_NEW, 0, nullptr);
+  EXPECT_TRUE(writer != INVALID_HANDLE_VALUE);
+  const auto busy = f.scan();
+  CloseHandle(writer);
+  EXPECT_EQ(busy.getNumber("skippedLocked"), 1);
+  EXPECT_TRUE(busy.get("takes")->asArray().empty());
+  EXPECT_EQ(f.single().getString("status"), "incomplete");
+}
+
 TEST(RecoveryCatalog, LegacyOrphanAndUntrustedPaths) {
   RecoveryRoot f;
   std::ofstream(f.dir / "ISO-01-Test.mp4");

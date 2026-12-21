@@ -38,6 +38,8 @@ On [PR #8 at 1052ef9](https://github.com/iamfatness/CoreVideoEdge/actions/runs/5
 
 The [first Windows run](https://github.com/iamfatness/CoreVideoEdge/actions/runs/50838626605) passed the native suite but Server 2022 denied deletion of a mapped preview in one managed test. The publisher now invalidates and renames a retired mapping before removal. Both suites exercise reuse while the old reader is still mapped. The [second Windows run at f831933](https://github.com/iamfatness/CoreVideoEdge/actions/runs/50840497398) passed 122 native, 195 managed and six harness tests, NuGet audit and 720p30 smoke (7.2 ms worst skew). [CodeQL](https://github.com/iamfatness/CoreVideoEdge/actions/runs/50840488344) again returned zero results in all three languages. Verify again after integration.
 
+[The targeted check on 1102bbe](https://github.com/iamfatness/CoreVideoEdge/actions/runs/50877667913/job/157040732213) verified the exact header bytes in two separate CodeQL 2.27.7 C++ source archives. The original matched all 29 line and column pairs below. The same query on the candidate returned zero. The hosted Windows job passed both recording cases (13.9 and 14.8 ms worst skew), installer fixtures and relay stall. [PR CodeQL](https://github.com/iamfatness/CoreVideoEdge/actions/runs/50877657998) passed all three languages. Recheck the official state on main after integration.
+
 All 29 findings on `main` at `2193395` were open at review. Each row maps the original line and column in `native/zoom-engine/third_party/miniaudio/miniaudio.h` to the edited lines in `2a43779`. Rows 20 and 21 cover separate expressions. This is source reconciliation only. Verify C++ extraction and each alert state after integration. Never dismiss an alert to satisfy this list.
 
 | Alert | Original line, column | Edited line(s) |
@@ -78,6 +80,12 @@ All 29 findings on `main` at `2193395` were open at review. Each row maps the or
 - The asynchronous session passed all five synthetic checks before the stdout change. Eight 1080p30 sources with three silent had 25.8 ms worst skew, 1.7 ms first-clap spread and 21 ms end spread. Recheck the integrated node after worker changes.
 - A temporary managed driver using the actual client DLL recorded one synthetic ISO with the prior SDK-free client and new node, new client and prior node, and new client and new node. The last case closed during capture. All three returned finalized status and decoded both tracks. The prior binaries were built from the working tree for `f831933`. This exercises protocol compatibility only. Live operator and accessibility checks remain open.
 - The lab cancelled opening and joined duplicate stops. A real Finalize with a delayed downstream write returned a failed stop around 30 s while state continued to answer within 1 s. An unread 10 s stdout pipe left file durations near the intended 3.5 s. A 10 s volume probe did not delay a state reply. These lab checks use the helper prototype. Production deadline qualification remains open.
+
+### Desktop input handling
+
+The node already bounded stdout but the client still wrote stdin on its caller's thread. A full OS pipe could prevent the operator from reaching the emergency controls. The desktop now uses a dedicated ordered writer with a bounded queue, one reserved take-specific stop and an expiry for stale commands. A release at saturation requests latch, key and tone shutdown before new work. The managed suite passed 212 tests, including a held pipe, close with a start waiting, expired key and start, and a saturated release retaining the requested stop. An already blocked OS write still depends on the reader or a broken pipe.
+
+The new client shutdown lab exposed two sharing violations reading S2 immediately after emergency exit. A node exit and a missing take lease cannot establish writer release. Discovery now skips a whole take when media still has a conflicting writer. Copy jobs keep their own independent checks. A fixture reproduced and released that lock, with all 150 native tests passing. The isolated lab then confirmed a two-source normal close in 155 ms. It forced an exit after one writer finalized while the second was blocked, bounded the wait for readable originals to ten seconds (observed 21 ms including hashing), found the incomplete take on two restarts and compared all original hashes. This exercises the managed client, not the dialog or live Zoom.
 
 ## 04 · Isolated writers
 
@@ -145,6 +153,8 @@ The first two-source ten-cycle run **failed** the 10 percent idle private-memory
 
 The 30-cycle extension also failed, from 3,649,536 to 4,149,248 private bytes (+13.7 percent). The controller retained the last process handles and mapping objects until the next take. Discard finished writers after copying terminal health and confirming exit. An initial ten-cycle retest passed from 3,616,768 to 3,801,088 bytes (+5.1 percent), 130 handles on every idle sample. This is insufficient to attribute the earlier growth to those resources. Retest 30 cycles and the hour before closing.
 
+The first isolated heap diagnostic used 30 two-source cycles at 720p30. Every cycle released both writers with 130 controller handles. From first to last idle sample, thread count fell from 12 to 9. Process private bytes rose 3,715,072 to 4,284,416 (+15.3 percent, **fail**). Default heap allocated bytes rose 1,570,926 to 1,594,702 while committed bytes rose 2,125,824 to 2,789,376. This is consistent with retention of free pages. It does not establish stability. Compare with an isolated request to reclaim unused pages after writer drain.
+
 ### Load retests after d6435de
 
 | Synthetic Windows x64 profile | Measured result | Decision |
@@ -197,6 +207,8 @@ All three Edge processes triggered the three-window increase check. The controll
 The two-source 30 s NDI receiver interruption passed with all 15 marks, worst skew 39.6 ms and spread 0.8 ms. The eight-source 60 s NDI check with three silent guests passed all eight hardware paths and local receivers. Each stayed through stop, measured 30.00–30.01 fps and reported zero sender skips. All 30 slates were present. Worst paired skew was 15.8 ms, camera spread 4.5 ms and file-end spread zero. Twelve resource samples measured peak process private bytes of 136,581,120. The worst write and flush in the probe was 42.770 ms.
 
 A separate eight-source CPU SRT rehearsal failed before capture. The storage check wrote 683,212,800 bytes with one missed deadline and a 128.673 ms worst write and flush. A lab rebuild overlapped the drive check. Retain the failure independently of any subsequent result.
+
+The CPU SRT retry used another directory on the same volume outside the synced workspace with no concurrent build. The 30.001 s write probe missed zero deadlines and the worst flush was 9.329 ms. Neither the destination nor concurrent build can be isolated as the cause of the first failure. Eight loopback libx264 feeds and eight 1080p30 hardware writers sustained 60 s with three silent participants. No relay audio frames were discarded and no sender frames skipped. All 30 slates were present. Worst skew was 29.1 ms, worst spread 8.8 ms and end spread zero. Twelve samples measured peak process private bytes of 232,161,280. This evidence covers only synthetic loopback reception.
 
 ## 10 · Handoff
 
