@@ -45,6 +45,7 @@ add_library(edge_core STATIC
   src/edge/RecoveryCatalog.cpp
   src/edge/MediaTools.cpp
   src/edge/RecoveryJob.cpp
+  src/edge/VerifiedCopy.cpp
   src/edge/RecordingCapacity.cpp
   src/edge/StorageProbe.cpp
   src/edge/EdgeConfig.cpp
@@ -55,7 +56,7 @@ add_library(edge_core STATIC
   src/edge/SrtFeedSink.cpp
 )
 target_include_directories(edge_core PUBLIC src)
-target_link_libraries(edge_core PUBLIC edge_lifted mfplat mfreadwrite mfuuid mf ole32)
+target_link_libraries(edge_core PUBLIC edge_lifted bcrypt mfplat mfreadwrite mfuuid mf ole32)
 target_compile_definitions(edge_core PUBLIC EDGE_VERSION="${PROJECT_VERSION}")
 
 add_executable(corevideo-edge src/edge/main.cpp)

@@ -120,7 +120,7 @@ public sealed record MediaJobFile(string File, string Status, DecodeSummary? Sou
 public sealed record MediaJobState(string JobId, string TakeId, string Operation, string Status, string Message,
     string? File, string? Destination, MediaJobFile[] Files)
 {
-    public bool Running => Status is "queued" or "decoding" or "remuxing" or "checking-copy";
+    public bool Running => Status is "queued" or "decoding" or "remuxing" or "checking-copy" or "copying";
 }
 
 public sealed record StoragePlan(long PlannedMinutes, long ReserveBytes, bool Valid, string ConfigurationRevision);
@@ -130,6 +130,8 @@ public sealed record StorageReport(long? FreeBytes, long? RequiredBytes, long? R
 
 public sealed record EdgeState
 {
+    public bool Markers { get; init; }
+    public bool Backup { get; init; }
     public bool SustainedStorage { get; init; }
     public StoragePlan? Plan { get; init; }
     public StorageReport? Preflight { get; init; }
@@ -336,6 +338,8 @@ public sealed record EdgeState
             MediaJobs = caps.ValueKind == JsonValueKind.Object && L(caps, "mediaJobs") == 1,
             MediaJob = root.TryGetProperty("mediaJob", out var job) && job.ValueKind == JsonValueKind.Object
                 ? job.Deserialize<MediaJobState>(JsonSerializerOptions.Web) : null,
+            Markers = caps.ValueKind == JsonValueKind.Object && L(caps, "markers") == 1,
+            Backup = caps.ValueKind == JsonValueKind.Object && L(caps, "backup") == 1,
             SustainedStorage = caps.ValueKind == JsonValueKind.Object && L(caps, "sustainedStorage") == 1,
             Plan = caps.ValueKind == JsonValueKind.Object && L(caps, "storagePlan") == 1 &&
                 root.TryGetProperty("storagePlan", out var plan) && plan.ValueKind == JsonValueKind.Object

@@ -10,8 +10,8 @@ namespace corevideo::edge {
 // holds one job at a time and cancels on new capture or shutdown.
 class RecoveryJob {
  public:
-  RecoveryJob(std::string jobId, rpc::Json selected, std::string destination)
-      : id(std::move(jobId)), take_(std::move(selected)), destination_(std::move(destination)) {}
+  RecoveryJob(std::string jobId, rpc::Json selected, std::string destination, bool backup = false)
+      : id(std::move(jobId)), take_(std::move(selected)), destination_(std::move(destination)), backup_(backup) {}
   static bool submit(const std::shared_ptr<RecoveryJob>& task);
   rpc::Json state() const;
   const std::string id;
@@ -20,6 +20,8 @@ class RecoveryJob {
  private:
   rpc::Json take_;
   std::string destination_;
+  bool backup_;
+  std::string disks_;
   mutable std::mutex mutex_;
   rpc::Json snapshot_;
   rpc::Json::Array completed_;

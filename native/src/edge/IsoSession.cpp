@@ -233,11 +233,24 @@ bool IsoSession::released() const {
   return true;
 }
 
+void IsoSession::discardFinishedWriters() {
+  // The controller has copied the terminal health and joined the operation.
+  // Do not retain process handles and mapped channels until the next take.
+  if (active_ || !released()) return;
+  recorders_.clear();
+  participantHistory_.clear();
+  files_.clear();
+  growth_.clear();
+  samples_.clear();
+  setProgress({});
+}
+
 void IsoSession::begin(std::int64_t epoch100ns) {
   // ONE epoch for every file in the take (Pro: one RecordingPtsClock epoch
   // across all ISO writers), so a clap lands at the same timestamp everywhere.
   // Taken after every file is open: no file's head waits on another's setup.
   epoch100ns_ = epoch100ns;
+  markers_ = 0;
   startedUtc_ = utcNowIso8601();
   checkpointAt_ = epoch100ns_;
   samples_.push_back({epoch100ns_, 0});
@@ -410,6 +423,13 @@ void IsoSession::pollStorage(bool probe) {
   }
 }
 
+bool IsoSession::mark(const std::string& label, std::int64_t elapsedMs) {
+  if (!active_ || markers_ >= 1024 || journal_.failed() || journal_.delayed()) return false;
+  if (!journal_.post("marker", elapsedMs, {{"label", label}, {"utc", utcNowIso8601()}})) return false;
+  ++markers_;
+  return true;
+}
+
 void IsoSession::hold(int slot, const std::string& reason) {
   for (size_t i = 0; i < recorders_.size(); ++i) {
     if (request_.sources[i].slot != slot) continue;
@@ -463,6 +483,10 @@ void IsoSession::writeManifest(bool final) {
                           : std::string("variable (source timing)")},
     };
     if (final) {
+      if (h.lastWidth && h.lastHeight) {
+        entry.emplace("inputWidth", static_cast<int>(h.lastWidth));
+        entry.emplace("inputHeight", static_cast<int>(h.lastHeight));
+      }
       entry.emplace("videoFrames", static_cast<double>(h.videoFrames));
       entry.emplace("prerollFrames", static_cast<double>(h.prerollFrames));
       entry.emplace("videoLost", static_cast<double>(h.videoLost));

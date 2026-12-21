@@ -262,6 +262,11 @@ free and the REC tally; failures sit in a banner under it until they clear.
    Folder, file prefix, 1080p | 720p (the frame rate is per slot, on Routing), then
    **Start recording**. The table shows frames, lost, held, cadence and size per
    ISO. **Stop recording** (confirmed) finalizes every file and the manifest.
+   During capture, add short editorial markers. After closing, select a take
+   under **Recovery** and choose **Back up and verify**. Pick a separate disk.
+   The handoff includes a private take-report.json. Retry the same destination
+   to recheck existing files and continue on missing files. For support, review
+   **Connect → Preview diagnostics** before saving a local ZIP.
 7. **Comms.** Zoom talkback to talent from this node's own participant (the
    ZComms talkback station, in Edge's look). Hold a person's cell to talk
    (digits 1-9 key the first nine), **ALL CALL** or Space for everyone,

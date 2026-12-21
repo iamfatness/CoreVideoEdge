@@ -1,5 +1,6 @@
 #include "TestHarness.h"
 #include "edge/TakeJournal.h"
+#include "edge/VerifiedCopy.h"
 #include <fstream>
 
 namespace {
@@ -25,6 +26,32 @@ struct Fixture {
   }
 };
 }  // namespace
+
+TEST(VerifiedCopy, RereadsTheDestinationAndRefusesCorruptOrLinkedRetries) {
+  Fixture f;
+  const auto source = f.dir / "source", target = f.root / "copy";
+  std::ofstream(source, std::ios::binary) << "abc";
+  std::atomic<bool> cancel = true;
+  using namespace corevideo::edge;
+  EXPECT_EQ(verifiedCopy(source, target, cancel).status, std::string("cancelled"));
+  EXPECT_FALSE(fs::exists(target));
+  cancel = false;
+  auto result = verifiedCopy(source, target, cancel);
+  ASSERT_TRUE(result.status == "verified");
+  EXPECT_EQ(result.sha256, std::string("ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad"));
+  EXPECT_EQ(verifiedCopy(source, target, cancel).status, std::string("verified"));
+  std::ofstream(target, std::ios::binary) << "xyz";
+  EXPECT_EQ(verifiedCopy(source, target, cancel).status, std::string("hash-mismatch"));
+  EXPECT_EQ(std::ifstream(target).get(), int('x'));
+  EXPECT_EQ(std::ifstream(source).get(), int('a'));
+  auto linked = f.root / "linked";
+  fs::create_hard_link(source, linked);
+  EXPECT_EQ(verifiedCopy(source, linked, cancel).status, std::string("destination-unavailable"));
+  EXPECT_TRUE(publishReport(f.root / "report", "original", cancel));
+  EXPECT_TRUE(publishReport(f.root / "report", "original", cancel));
+  EXPECT_FALSE(publishReport(f.root / "report", "changed", cancel));
+  EXPECT_FALSE(compareDisks(f.root, f.dir) == "distinct");
+}
 
 TEST(TakeJournal, RegistersAndLocksBeforeCaptureThenFlushesInOrder) {
   Fixture f;

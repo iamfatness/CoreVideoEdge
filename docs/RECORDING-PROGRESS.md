@@ -15,8 +15,8 @@
 | 07 · Identity and Comms | Manual confirmation and synthetic checks below. Live recipient and room checks remain open. |
 | 08 · Capacity | Quick write, planned duration, reserve and growth estimates tested. Timed storage and two-source generated load tested. Deployment profile, driver changes and physical volume faults pending. |
 | 09 · Combined load | Streaming slate checks below. Short concurrent tests below. Full-load and long-run gates remain open. |
-| 10 · Handoff | Pending verified copies, independent recorder drill and editorial acceptance. |
-| 11 · Distribution | Pending redaction, signing, upgrade, rollback and clean-machine verification. |
+| 10 · Handoff | Local copy and retry evidence below. Independent recorder, secondary drive fault and editorial acceptance pending. |
+| 11 · Distribution | Opt-in preview and archive tested. Signing, upgrade, rollback and clean-machine verification remain open. |
 | 12 · Release | Pending full-show profile, authorized live Zoom with Pro receivers, sign-offs and artifact verification. |
 
 ## 01 · Local baseline comparison on 21 December 2026
@@ -136,3 +136,15 @@ The hosted [Windows job](https://github.com/iamfatness/CoreVideoEdge/actions/run
 ### Cycling investigation
 
 The first two-source ten-cycle run **failed** the 10 percent idle private-memory check. Private bytes rose from 3,616,768 to 4,022,272 (+11.2 percent). All ten takes released both helper processes, decoded both tracks and returned the node to 128 handles. This does not establish a leak or stability. Keep the gate open and run --cycles 30 to check the trend over a longer series without resetting the node.
+
+The 30-cycle extension also failed, from 3,649,536 to 4,149,248 private bytes (+13.7 percent). The controller retained the last process handles and mapping objects until the next take. Discard finished writers after copying terminal health and confirming exit. An initial ten-cycle retest passed from 3,616,768 to 3,801,088 bytes (+5.1 percent), 130 handles on every idle sample. This is insufficient to attribute the earlier growth to those resources. Retest 30 cycles and the hour before closing.
+
+## 10 · Handoff
+
+- Hosted Windows and CodeQL passed at f18c086. A local SDK build passed 147 native and 206 managed tests. Copy fixtures verify a known SHA-256 value, an identical existing file, corrupt data, a hard link, cancellation and a different existing report.
+- With two synthetic 720p30 ISOs over 10 seconds, --plan-test --recover-test journaled a named marker with UTC and offset, refused an obsolete take and invalid labels, decoded both tracks, remuxed recovery copies and independently checked hashes on a separate byte copy. Report rows matched original hashes and input dimensions. The retry was idempotent. A deliberate mismatch preserved the conflicting bytes, withheld the report and left both originals unchanged. The target was on the same volume. No independent backup is claimed.
+- Retry continues at file boundaries. Keep secondary disk loss, capture during a copy, independent power and recorder, Pro offsets and drift and actual editing application acceptance open.
+
+## 11 · Support export
+
+Managed tests passed 207 cases after adding the diagnostic snapshot. A fixture embedded canaries in roster, account, URL, meeting, device, relay, warning and marker fields. Only summary.txt and diagnostics.json were archived. Both files matched their preview. Verify the installed UI and retention policy before distribution.

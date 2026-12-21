@@ -74,6 +74,13 @@
                          IsVisible="{Binding Recording}" />
             </StackPanel>
           </Button>
+          <StackPanel IsVisible="{Binding CanMark}" Spacing="4">
+            <Grid ColumnDefinitions="*,Auto">
+              <TextBox Watermark="Marker label" Text="{Binding MarkerLabel}" MaxLength="80" AutomationProperties.Name="Marker label" />
+              <Button Grid.Column="1" Classes="ghost" Content="Add marker" Command="{Binding MarkCommand}" Margin="6,0,0,0" />
+            </Grid>
+            <TextBlock Text="{Binding MarkerStatus}" Classes="secondary" TextWrapping="Wrap" />
+          </StackPanel>
           <Button Classes="ghost" Command="{Binding ConfirmStopCommand}" IsVisible="{Binding Opening}"
                   HorizontalAlignment="Stretch" Content="Cancel opening" />
           <Border IsVisible="{Binding ConfirmStopVisible}" Background="{StaticResource ErrorTintBrush}" CornerRadius="6" Padding="12">
@@ -193,6 +200,9 @@
             </WrapPanel>
             <WrapPanel>
               <Button Classes="ghost" Content="Verify" Command="{Binding Recovery.Verify}" Margin="0,0,6,4" />
+              <Button Classes="ghost" Content="Back up and verify…" Command="{Binding Recovery.Backup}" Margin="0,0,6,4"
+                      ToolTip.Tip="Closed takes only. Choose a separate physical disk. Existing matches are verified again. This cannot replace a second recorder."
+                      ToolTip.ShowOnDisabled="True" />
               <Button Classes="ghost" Content="Recover copy…" Command="{Binding Recovery.Recover}" Margin="0,0,6,4" />
               <Button Classes="link" Content="Cancel job" Command="{Binding Recovery.CancelJob}" IsVisible="{Binding Recovery.JobRunning}" />
               <Button Classes="link" Content="Open copies" Command="{Binding Recovery.OpenCopy}" IsVisible="{Binding Recovery.HasCopy}" />

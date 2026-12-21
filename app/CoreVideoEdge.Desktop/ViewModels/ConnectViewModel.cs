@@ -30,6 +30,15 @@ public sealed class ConnectViewModel : ObservableObject
         _main = main;
         _account = account;
         _options = options;
+        PreviewSupport = new RelayCommand(() =>
+        {
+            if (main.State is not { } state) return;
+            Support = SupportSnapshot.Capture(state, main.IsLost);
+            SupportNotice = "";
+        }, () => main.State is not null);
+        CancelSupport = new RelayCommand(() => Support = null);
+        SaveSupport = new AsyncCommand(SaveSupportAsync, _ => SupportNotice = "Could not save. Check folder permissions and free space.",
+            () => Support is not null);
         SignInCommand = new AsyncCommand(SignInAsync, main.ReportError, () => _account is not null && !_signedIn);
         SignOutCommand = new AsyncCommand(SignOutAsync, main.ReportError, () => _account is not null && _signedIn && _main.State?.CanJoin != false);
         JoinCommand = new AsyncCommand(() => JoinAsync(false), main.ReportError, () => CanJoin);
@@ -39,6 +48,36 @@ public sealed class ConnectViewModel : ObservableObject
         CancelLeaveCommand = new RelayCommand(() => ConfirmLeaveVisible = false);
         ToggleEngineCommand = new AsyncCommand(ToggleEngineAsync, main.ReportError, () => EngineEnabled);
         RetryEngineCommand = new AsyncCommand(RetryEngineAsync, main.ReportError, () => EngineEnabled);
+    }
+
+    public RelayCommand PreviewSupport { get; }
+    public RelayCommand CancelSupport { get; }
+    public AsyncCommand SaveSupport { get; }
+    private SupportSnapshot? _support;
+    private string _supportNotice = "";
+    public SupportSnapshot? Support
+    {
+        get => _support;
+        private set
+        {
+            if (!Set(ref _support, value)) return;
+            Raise(nameof(HasSupport));
+            Raise(nameof(SupportPreview));
+            SaveSupport.NotifyCanExecuteChanged();
+        }
+    }
+    public bool HasSupport => Support is not null;
+    public string SupportPreview => Support?.Preview ?? "";
+    public string SupportNotice { get => _supportNotice; private set => Set(ref _supportNotice, value); }
+    private async Task SaveSupportAsync()
+    {
+        var snapshot = Support;
+        if (snapshot is null) return;
+        var directory = await _main.Shell.PickFolderAsync(null);
+        if (directory is null || snapshot != Support) return;
+        var file = await Task.Run(() => snapshot.Save(directory));
+        if (Support == snapshot) Support = null;
+        SupportNotice = $"Saved {file} to the selected folder.";
     }
 
     public AsyncCommand SignInCommand { get; }
@@ -374,6 +413,7 @@ public sealed class ConnectViewModel : ObservableObject
     private void RaiseAll()
     {
         foreach (var name in Names) Raise(name);
+        PreviewSupport.NotifyCanExecuteChanged();
         SignInCommand.NotifyCanExecuteChanged();
         SignOutCommand.NotifyCanExecuteChanged();
         JoinCommand.NotifyCanExecuteChanged();

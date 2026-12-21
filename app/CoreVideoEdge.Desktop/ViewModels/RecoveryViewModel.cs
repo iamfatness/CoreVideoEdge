@@ -18,6 +18,8 @@ public sealed class RecoveryViewModel : ObservableObject
         _main = main;
         Verify = new AsyncCommand(() => StartJobAsync(false), main.ReportError, () => CanVerify);
         Recover = new AsyncCommand(() => StartJobAsync(true), main.ReportError, () => CanVerify);
+        Backup = new AsyncCommand(() => StartJobAsync(true, true), main.ReportError,
+            () => CanVerify && _main.State?.Backup == true && Selected?.Status == "closed");
         CancelJob = new AsyncCommand(CancelAsync, main.ReportError, () => JobRunning);
         OpenCopy = new RelayCommand(() => _main.Shell.OpenFolder(_job!.Destination!),
             () => CanScan && HasCopy);
@@ -35,6 +37,7 @@ public sealed class RecoveryViewModel : ObservableObject
     public RelayCommand Defer { get; }
     public AsyncCommand Verify { get; }
     public AsyncCommand Recover { get; }
+    public AsyncCommand Backup { get; }
     public AsyncCommand CancelJob { get; }
     public RelayCommand OpenCopy { get; }
     private bool CanScan => _supported && !_requesting && !JobRunning && !_scanning && !_wasBusy && !_main.IsLost;
@@ -50,7 +53,7 @@ public sealed class RecoveryViewModel : ObservableObject
             if (!_supported) return "";
             if (_main.State?.MediaJobs != true) return "Verification requires a compatible node.";
             if (_job is not { } job || job.TakeId != Selected?.TakeId) return "";
-            var rows = new List<string> { $"{(job.Operation == "recover-copy" ? "Recovery copy" : "Verification")} · {job.Status}" };
+            var rows = new List<string> { $"{(job.Operation == "backup-take" ? "Handoff copy" : job.Operation == "recover-copy" ? "Recovery copy" : "Verification")} · {job.Status}" };
             if (!string.IsNullOrEmpty(job.Message)) rows.Add(job.Message);
             if (job.Running && job.File is not null) rows.Add(job.File);
             foreach (var file in job.Files)
@@ -66,7 +69,7 @@ public sealed class RecoveryViewModel : ObservableObject
         }
     }
 
-    private async Task StartJobAsync(bool copy)
+    private async Task StartJobAsync(bool copy, bool backup = false)
     {
         var takeId = Selected?.TakeId;
         if (takeId is null) return;
@@ -77,11 +80,12 @@ public sealed class RecoveryViewModel : ObservableObject
             var destination = copy ? await _main.Shell.PickFolderAsync(null) : null;
             if (copy && string.IsNullOrEmpty(destination)) return;
             if (Selected?.TakeId != takeId || _wasBusy) return;
-            var reply = copy ? await _main.SendAsync("recover-copy", new { takeId, destination })
+            var command = backup ? "backup-take" : copy ? "recover-copy" : "verify-take";
+            var reply = copy ? await _main.SendAsync(command, new { takeId, destination })
                              : await _main.SendAsync("verify-take", new { takeId });
             if (!reply.Ok || reply.JobId is null) Message = reply.Error ?? "Job status unknown.";
             else if (_main.State?.MediaJob?.JobId != reply.JobId)
-                _job = new(reply.JobId, takeId, copy ? "recover-copy" : "verify-take", "queued", "", null, destination, []);
+                _job = new(reply.JobId, takeId, command, "queued", "", null, destination, []);
         }
         finally
         {
@@ -147,6 +151,7 @@ public sealed class RecoveryViewModel : ObservableObject
         Raise(nameof(HasCopy));
         Verify.NotifyCanExecuteChanged();
         Recover.NotifyCanExecuteChanged();
+        Backup.NotifyCanExecuteChanged();
         CancelJob.NotifyCanExecuteChanged();
         OpenCopy.NotifyCanExecuteChanged();
         Defer.NotifyCanExecuteChanged();

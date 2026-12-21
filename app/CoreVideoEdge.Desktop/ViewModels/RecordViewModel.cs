@@ -106,6 +106,7 @@ public sealed partial class RecordViewModel : ObservableObject
     {
         _main = main;
         Recovery = new RecoveryViewModel(main);
+        MarkCommand = new AsyncCommand(MarkAsync, main.ReportError, () => CanMark && !string.IsNullOrWhiteSpace(MarkerLabel));
         CheckStorageCommand = new AsyncCommand(() => CheckStorageAsync(false), main.ReportError,
             () => SupportsPlan && !PlanLocked && TryReadPlan(out _, out _));
         RehearseStorageCommand = new AsyncCommand(() => CheckStorageAsync(true), main.ReportError,
@@ -135,6 +136,28 @@ public sealed partial class RecordViewModel : ObservableObject
 
     // Persists folder/prefix to edge.json; set by the app (null in tests/screenshots).
     public Action<string?, string?>? SaveSettings { get; set; }
+
+    public AsyncCommand MarkCommand { get; }
+    private string _markerLabel = "", _markerStatus = "";
+    private string? _markerTake;
+    public string MarkerLabel
+    {
+        get => _markerLabel;
+        set { if (Set(ref _markerLabel, value)) MarkCommand.NotifyCanExecuteChanged(); }
+    }
+    public string MarkerStatus { get => _markerStatus; private set => Set(ref _markerStatus, value); }
+    public bool CanMark => S is { Markers: true, RecordingPhase: "recording", TakeId.Length: > 0, Recording: true } && !_main.IsLost;
+    private async Task MarkAsync()
+    {
+        if (!CanMark) return;
+        var label = MarkerLabel;
+        var takeId = S!.TakeId;
+        var result = await _main.SendAsync("mark-take", new { takeId, label });
+        if (takeId != S?.TakeId) return;
+        MarkerStatus = result.Ok && result.ElapsedMs is long ms
+            ? $"Marker queued at {ms / 1000.0:F3} s" : result.Error ?? "Marker unconfirmed.";
+        if (result.Ok && label == MarkerLabel) MarkerLabel = "";
+    }
 
     private EdgeState? S => _main.State;
     public bool Recording => S?.Recording == true;
@@ -333,6 +356,11 @@ public sealed partial class RecordViewModel : ObservableObject
 
     public void Apply(EdgeState s)
     {
+        if (_markerTake != s.TakeId)
+        {
+            _markerTake = s.TakeId;
+            MarkerLabel = MarkerStatus = "";
+        }
         ApplyPlan(s);
         Recovery.Apply(s);
         if (_pendingFormat is { } pf && s.RecordFormat is { } rf && rf.Height == pf) _pendingFormat = null;
@@ -381,6 +409,8 @@ public sealed partial class RecordViewModel : ObservableObject
     private void RaiseAll()
     {
         foreach (var n in Names) Raise(n);
+        Raise(nameof(CanMark));
+        MarkCommand.NotifyCanExecuteChanged();
         CheckStorageCommand.NotifyCanExecuteChanged();
         RehearseStorageCommand.NotifyCanExecuteChanged();
         ChangeFolderCommand.NotifyCanExecuteChanged();

@@ -73,6 +73,7 @@ class IsoSession {
   void begin(std::int64_t epoch100ns);
   void cancelPrepared();
   [[nodiscard]] bool released() const;
+  void discardFinishedWriters();
   void setProgress(std::vector<IsoSourceHealth> snapshot);
   [[nodiscard]] std::vector<IsoSourceHealth> progress() const;
   // Finalizes every file (in parallel) and rewrites manifest.json.
@@ -92,6 +93,7 @@ class IsoSession {
     if (journal_.delayed()) return "Recovery journal delayed. Check the recording drive.";
     return volumeWarning_;
   }
+  bool mark(const std::string& label, std::int64_t elapsedMs);
   void hold(int slot, const std::string& reason);
   void rebind(int slot, std::uint32_t participantId, std::uint32_t generation);
 
@@ -102,6 +104,7 @@ class IsoSession {
   std::vector<IsoSourceHealth> progress_;
 
   TakeJournal journal_;
+  unsigned markers_ = 0;
   std::int64_t checkpointAt_ = 0;
   std::int64_t elapsedAtStop_ = 0;
   std::string stopReason_;

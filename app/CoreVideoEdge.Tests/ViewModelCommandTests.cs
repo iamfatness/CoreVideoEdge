@@ -121,6 +121,42 @@ public sealed class ViewModelCommandTests
     }
 
     [Fact]
+    public async Task MarkerIsBoundToTheActiveTakeAndUsesTheNodeOffset()
+    {
+        var (vm, node, _) = Make("""{"capabilities":{"markers":1},"recording":{"phase":"recording","active":true,"takeId":"A"}}""");
+        node.Reply = _ => new(true, null, ElapsedMs: 12500);
+        vm.Record.MarkerLabel = "Slate 2";
+        await vm.Record.MarkCommand.ExecuteAsync();
+        Assert.Equal("""{"cmd":"mark-take","takeId":"A","label":"Slate 2"}""", Assert.Single(node.Sent));
+        Assert.Contains("queued", vm.Record.MarkerStatus);
+        vm.Apply(EdgeState.Parse("""{"recording":{"phase":"stopping","active":true,"takeId":"A"}}"""));
+        Assert.False(vm.Record.CanMark);
+        vm.Apply(EdgeState.Parse("""{"recording":{"active":true,"takeId":"B"}}"""));
+        Assert.Empty(vm.Record.MarkerStatus);
+        Assert.False(vm.Record.CanMark);
+    }
+
+    [Fact]
+    public async Task BackupRequiresClosedTakeCurrentNodeAndDestination()
+    {
+        var (vm, node, _) = Make();
+        var recovery = vm.Record.Recovery;
+        node.Reply = _ => new(true, null, new RecoveryListing([
+            new RecoveryTake(@"D:\Source", "closed", "A", ["ISO-01-A.mp4"], 2000, null, false)
+        ], 0, 0, false));
+        var state = EdgeState.Parse("""{"capabilities":{"recoveryCatalog":1,"mediaJobs":1}}""");
+        vm.Apply(state);
+        recovery.Selected = Assert.Single(recovery.Takes);
+        Assert.False(recovery.Backup.CanExecute(null));
+        vm.Apply(state with { Backup = true });
+        await recovery.Backup.ExecuteAsync();
+        Assert.Single(node.Sent);
+        ((FakeShell)vm.Shell).Picked = @"E:\Copy";
+        await recovery.Backup.ExecuteAsync();
+        Assert.Equal("""{"cmd":"backup-take","takeId":"A","destination":"E:\\Copy"}""", node.Sent.Last());
+    }
+
+    [Fact]
     public async Task VerifyUsesTheCatalogIdAndTracksASeparateJob()
     {
         var (vm, node, _) = Make();

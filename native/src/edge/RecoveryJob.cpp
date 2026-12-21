@@ -1,6 +1,7 @@
 #include "edge/RecoveryJob.h"
 #include "edge/RecoveryCatalog.h"
 #include "edge/MediaTools.h"
+#include "edge/VerifiedCopy.h"
 #include "edge/Utf8Path.h"
 
 #include <windows.h>
@@ -83,8 +84,9 @@ Json RecoveryJob::state() const {
 
 void RecoveryJob::publish(const std::string& status, const std::string& message) {
   Json::Object data{{"jobId", id}, {"takeId", take_.getString("takeId")},
-                    {"operation", destination_.empty() ? "verify-take" : "recover-copy"},
+                    {"operation", backup_ ? "backup-take" : destination_.empty() ? "verify-take" : "recover-copy"},
                     {"status", status}, {"files", Json(completed_)}, {"message", message}};
+  if (!disks_.empty()) data.emplace("disks", disks_);
   if (!activeFile_.empty()) data.emplace("file", activeFile_);
   if (!destination_.empty()) data.emplace("destination", destination_);
   std::lock_guard lock(mutex_);
@@ -108,13 +110,33 @@ void RecoveryJob::run() {
   if (files.empty()) return publish("failed", "No ISO files found.");
   if (copying && (!pins.directory(destination) || !outside(dir, destination)))
     return publish("failed", "Select a separate local folder outside the original take.");
+  Json::Array timeline;
+  Json manifest;
+  if (backup_) {
+    disks_ = compareDisks(dir, destination);
+    const auto path = dir / "manifest.json";
+    if (!take_.get("events") || !pins.add(path, GENERIC_READ, FILE_SHARE_READ) ||
+        fs::file_size(path) > 65536 || fs::exists(dir / "manifest.json.tmp"))
+      return publish("failed", "Closed manifest unavailable. Refresh the take.");
+    std::ifstream input(path, std::ios::binary);
+    std::string body((std::istreambuf_iterator<char>(input)), {});
+    const auto parsed = Json::parse(body);
+    if (!parsed || !parsed->get("complete") || !parsed->get("complete")->asBool() ||
+        parsed->getString("product") != "CoreVideo Edge" || parsed->getString("takeId") != take_.getString("takeId") ||
+        !parsed->get("isos") || parsed->get("isos")->asArray().size() != files.size())
+      return publish("failed", "Manifest or file set changed. Refresh and verify the original.");
+    manifest = *parsed;
+  }
   if (take_.get("events")) {
     const auto path = dir / "take.events.jsonl";
     if (!pins.add(path, GENERIC_READ, FILE_SHARE_READ))
       return publish("failed", "Journal unavailable. Refresh the take list.");
     std::ifstream journal(path, std::ios::binary);
-    const auto replay = replayJournal(journal, cancel);
+    const auto replay = replayJournal(journal, cancel, backup_ ? &timeline : nullptr);
     if (cancel) return publish("cancelled");
+    if (backup_ && (!replay.warning.empty() || replay.lastType != "closed" || replay.slots.size() != files.size() ||
+        !take_.get("slots") || Json(replay.slots).stringify() != take_.get("slots")->stringify()))
+      return publish("failed", "Journal or inventory changed. Review the take.");
     if (replay.takeId != take_.getString("takeId") || replay.events != take_.getNumber("events"))
       return publish("failed", "Take changed. Refresh the take list.");
   }
@@ -126,12 +148,23 @@ void RecoveryJob::run() {
     const auto leaf = pathFromUtf8(name);
     if (!safeMediaName(name) || !pins.add(dir / leaf, GENERIC_READ, FILE_SHARE_READ))
       return publish("failed", "A source changed or is in use. Refresh and retry.");
-    if (copying && fs::exists(destination / leaf))
+    const bool existing = copying && fs::exists(destination / leaf);
+    if (existing && !backup_)
       return publish("failed", "A destination file exists. Choose an empty folder.");
     const auto bytes = fs::file_size(dir / leaf);
     if (bytes > (1ull << 52)) return publish("failed", "Unsupported file size.");
-    required += bytes + bytes / 20 + (1 << 20);
+    if (backup_) {
+      const auto& inventory = manifest.get("isos")->asArray();
+      const auto& slots = take_.get("slots")->asArray();
+      if (std::count_if(slots.begin(), slots.end(), [&](const Json& s) { return s.getString("file") == name; }) != 1 ||
+          std::count_if(inventory.begin(), inventory.end(), [&](const Json& s) {
+            return s.getString("file") == name && s.getNumber("bytes") == static_cast<double>(bytes) &&
+                   s.getString("state") == "finalized";
+          }) != 1) return publish("failed", "Expected ISO inventory does not match the original files.");
+    }
+    if (!existing) required += bytes + bytes / 20 + (1 << 20);
   }
+  if (backup_) required += 4 * 1024 * 1024;
   if (copying && fs::space(destination).available < required)
     return publish("failed", "Insufficient destination space. Choose a larger volume.");
   if (cancel) return publish("cancelled");
@@ -162,7 +195,23 @@ void RecoveryJob::run() {
     auto summary = decoded.summary();
     Json::Object row{{"file", name}, {"source", summary}};
     std::string status = summary.getString("status");
-    if (copying) {
+    if (backup_) {
+      for (const auto& entry : take_.get("slots")->asArray())
+        if (entry.getString("file") == name) row.emplace("slot", entry.getNumber("slot"));
+      for (const auto& entry : manifest.get("isos")->asArray()) {
+        if (entry.getString("file") != name) continue;
+        for (auto key : {"bytes","videoFrames","videoLost","videoDropped","audioSamples","audioLostPackets",
+                         "inputWidth","inputHeight","silenceSamples","cadenceRepeats","heldRepeats"})
+          if (const auto* value = entry.get(key); value && value->isNumber()) row.emplace(key, *value);
+      }
+      if (decoded.verified()) {
+        publish("copying");
+        const auto result = verifiedCopy(source, destination / leaf, cancel);
+        status = result.status;
+        if (!result.sha256.empty()) row.emplace("sha256", result.sha256);
+        if (cancel) return publish("cancelled");
+      }
+    } else if (copying) {
       publish("remuxing");
       Temp temp{destination / (uniqueSuffix() + ".partial")};
       temp.owned = tools.remux(source, temp.path);
@@ -193,6 +242,18 @@ void RecoveryJob::run() {
   }
   activeFile_.clear();
   if (cancel) return publish("cancelled");
+  if (backup_) {
+    if (!all) return publish("partial", "Incomplete handoff. Inspect each file and retry. Existing files are never replaced.");
+    Json report{Json::Object{{"schemaVersion", 1}, {"takeId", take_.getString("takeId")},
+        {"startedUtc", manifest.getString("startedUtc")}, {"stoppedUtc", manifest.getString("stoppedUtc")},
+        {"files", Json(completed_)}, {"timeline", Json(std::move(timeline))},
+        {"disks", disks_}, {"independentRecorderVerified", false}}};
+    if (!publishReport(destination / "take-report.json", report.stringify() + "\n", cancel))
+      return publish(cancel ? "cancelled" : "failed", "Report unavailable or different. Check destination and retry.");
+    return publish("verified", disks_ == "shared" ? "Hashes match. Same disk as the original. Copy to another physical device." :
+        disks_ == "unknown" ? "Hashes match. Disk independence unknown. Verify the destination." :
+        "Hashes match on different disks. Rehearse an independent recorder separately.");
+  }
   publish(all ? "verified" : "partial", all
       ? "Both tracks decoded in each file. Check gaps and duration separately."
       : "At least one file is missing, unreadable or incomplete. Review each result.");

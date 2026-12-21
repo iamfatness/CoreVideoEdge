@@ -75,20 +75,23 @@ bool TakeJournal::open(const fs::path& index, const fs::path& dir,
   return true;
 }
 
-void TakeJournal::post(const char* type, std::int64_t elapsedMs, Json::Object payload, int slot) {
+bool TakeJournal::post(const char* type, std::int64_t elapsedMs, Json::Object payload, int slot) {
   std::lock_guard lock(mutex_);
-  if (closing_ || failed_ || !worker_.joinable()) return;
+  if (closing_ || failed_ || !worker_.joinable()) return false;
   Event next{type, elapsedMs, std::move(payload), slot};
   if (next.type == "checkpoint" && !pending_.empty() && pending_.back().type == next.type) {
     pending_.back() = std::move(next);
-    return;
+    return true;
   }
+  // Reserve the last half of the bounded queue for recording events.
+  if (next.type == "marker" && pending_.size() >= kMaxEvents / 2) return false;
   if (pending_.size() >= kMaxEvents) {
     failed_ = true;  // stop the prefix at the first missing lifecycle event
-    return;
+    return false;
   }
   pending_.push_back(std::move(next));
   cv_.notify_one();
+  return true;
 }
 
 bool TakeJournal::append(Event event) {

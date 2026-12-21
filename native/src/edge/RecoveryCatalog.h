@@ -14,7 +14,8 @@ struct JournalPrefix {
 };
 
 // Read only whole, consecutive, supported events. Never repair an original.
-JournalPrefix replayJournal(std::istream& input, const std::atomic<bool>& cancel);
+JournalPrefix replayJournal(std::istream& input, const std::atomic<bool>& cancel,
+                            rpc::Json::Array* timeline = nullptr);
 
 // Only local drive paths, without redirecting components. The parent must
 // also be checked when a child is selected for subsequent verification.

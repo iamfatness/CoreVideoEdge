@@ -351,6 +351,14 @@ The result contains takes, skippedLocked, rejected and truncated. Each item has 
 
 The reader limits a scan to 128 take entries, 2048 children per directory, 32 ISO files per take, 64 KiB per event and a 1 MiB final response. A partial list is flagged. Only one scan runs at once and a 45 s deadline returns an error without granting file access.
 
+### Editorial markers and verified handoff
+
+With capabilities.markers equal to 1, mark-take requires the active takeId and a label of 1 to 80 ASCII letters, digits, spaces, dots, dashes or underscores. The correlated result includes elapsedMs measured against the recording epoch. A successful reply means queued. Check the journal for persistence. Each marker has elapsedMs and UTC. Use up to 1,024 markers per take. Keep personal and credential data out of marker labels.
+
+With capabilities.backup equal to 1, backup-take requires a closed catalog takeId and an existing local destination outside the source. The job uses the media job protocol and adds the copying state. Each ISO must decode and the byte-for-byte copy must match the source SHA-256 after a separate read. Retry to recheck matching files and copy missing files. A mismatch, unreadable source, changed inventory or existing different report prevents a verified outcome. Cancellation or a new take stops work at the next cancellation point. No original is modified.
+
+A completed handoff includes take-report.json with file hashes, decode results, track endpoints, available input dimensions, loss counts, gaps, markers and observed disk relationship. The report contains private editorial labels and filenames. Keep it out of support bundles. Shared or unknown disk location requires another destination or investigation. Separate Windows disk numbers do not prove independent power, storage or capture. Always rehearse a second recorder.
+
 ### Verification and recovery copies
 
 With capabilities.mediaJobs equal to 1, first call list-recovery. Use a returned takeId with verify-take or recover-copy. Legacy and orphan selections use temporary inspection IDs. Refresh after any change. An inaccessible drive, ambiguous ID, missing ownership evidence on a registered take, active writer or redirected path prevents work.

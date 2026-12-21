@@ -5,6 +5,14 @@ file in the same change as any substantive work.
 
 ## Scope
 
+- Export only an explicit preview of SupportSnapshot. Test the archive with
+  seeded private fields. Never attach node logs, configurations or take reports.
+
+- Use backup-take for a verified byte copy of a closed session and recover-copy
+  for a remux. Keep the original manifest unchanged. Record marker acceptances
+  as queued until journaled. Keep take-report.json private. A hash match alone
+  cannot qualify a backup recorder.
+
 - Run the validator with --concurrent for independent receivers throughout
   capture and --receiver-cycle for a separate loss and reconnect drill.
   Use --rehearsal --minutes N --seconds 60 or longer to sample resources.

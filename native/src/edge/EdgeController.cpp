@@ -186,7 +186,7 @@ void EdgeController::handleCommand(const std::string& line) {
     error = cmdSetFeeds(c);
   } else if (cmd == "set-record-format") {
     error = cmdRecordFormat(c);
-  } else if (cmd == "verify-take" || cmd == "recover-copy") {
+  } else if (cmd == "verify-take" || cmd == "recover-copy" || cmd == "backup-take") {
     error = startMediaJob(c);
     if (error.empty()) {
       output_(Json(Json::Object{{"type","result"}, {"ok",true}, {"id",id},
@@ -201,6 +201,22 @@ void EdgeController::handleCommand(const std::string& line) {
   } else if (cmd == "list-recovery") {
     error = startScan(id, c.getString("root", recordFolder_));
     if (error.empty()) return;
+  } else if (cmd == "mark-take") {
+    const auto label = trimCopy(c.getString("label"));
+    if (take_.phase() != TakePhase::Recording || c.getString("takeId") != take_.key().id)
+      error = "Choose the active take.";
+    else if (label.empty() || label.size() > 80 ||
+             label.find_first_not_of("ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789 _-.") != std::string::npos)
+      error = "Use 1 to 80 letters A-Z, numbers, spaces, dots, underscores or dashes.";
+    else {
+      const auto elapsed = (steadyNow100ns() - take_.epoch()) / 10'000;
+      if (!session_.mark(label, elapsed)) error = "Marker could not be queued. Check the journal or marker limit.";
+      else {
+        output_(Json(Json::Object{{"type","result"}, {"ok",true}, {"id",id},
+                  {"elapsedMs",static_cast<double>(elapsed)}}).stringify(), false);
+        return;
+      }
+    }
   } else if (cmd == "record-preflight") {
     error = cmdPreflight(c);
     if (error.empty()) return;
@@ -622,6 +638,7 @@ bool EdgeController::routesStillReady() const {
 
 void EdgeController::pollTake() {
   if (take_.phase() == TakePhase::Incomplete && take_.busy() && !operation_.valid() && session_.released()) {
+    session_.discardFinishedWriters();
     take_.released(take_.key());
     publishState(true);
   }
@@ -683,6 +700,7 @@ void EdgeController::pollTake() {
           ? WriterEvent::Finalized : WriterEvent::Failed);
     diskWarning_ = result.error;
   }
+  session_.discardFinishedWriters();
   if (!session_.released()) result.error = "Writer exit unconfirmed. New takes remain locked.";
   if (take_.phase() == TakePhase::Incomplete) {
     if (session_.released()) take_.released(result.key);
@@ -1104,11 +1122,13 @@ std::string EdgeController::startMediaJob(const Json& command) {
   if (!selected || selected->getString("status") == "identity-conflict" ||
       selected->getString("status") == "unavailable") return "Take unavailable. Check the drive and refresh.";
   const auto destination = command.getString("destination");
-  if (command.getString("cmd") == "recover-copy" && (destination.empty() || destination.size() > 4096))
-    return "Select a destination for recovered files.";
+  const bool backup = command.getString("cmd") == "backup-take";
+  if (backup && selected->getString("status") != "closed") return "Only a closed take can be backed up. Inspect recovery first.";
+  if ((backup || command.getString("cmd") == "recover-copy") && (destination.empty() || destination.size() > 4096))
+    return "Select a destination for the copy.";
   if (command.getString("cmd") == "verify-take" && command.get("destination"))
     return "Verification cannot write to a destination.";
-  auto job = std::make_shared<RecoveryJob>(std::to_string(++mediaSequence_), *selected, destination);
+  auto job = std::make_shared<RecoveryJob>(std::to_string(++mediaSequence_), *selected, destination, backup);
   if (!RecoveryJob::submit(job)) return "Could not launch media job.";
   mediaJob_ = std::move(job);
   mediaRunning_ = true;
@@ -1264,7 +1284,7 @@ Json EdgeController::buildState() const {
       {"recordFolder", recordFolder_},
       {"filePrefix", filePrefix_},
   };
-  state.emplace("capabilities", Json::Object{{"recordingLifecycle", 1}, {"recoveryCatalog", 1}, {"mediaJobs", 1}, {"storagePlan", 1}, {"confirmRebind", 1}, {"sustainedStorage", 1}});
+  state.emplace("capabilities", Json::Object{{"recordingLifecycle", 1}, {"recoveryCatalog", 1}, {"mediaJobs", 1}, {"storagePlan", 1}, {"confirmRebind", 1}, {"sustainedStorage", 1}, {"markers", 1}, {"backup", 1}});
   state.emplace("rosterRevision", std::to_string(rosterRevision_));
   const auto& defaults = options_.config.plan;
   state.emplace("storagePlan", Json::Object{{"plannedMinutes", static_cast<double>(defaults.minutes)},

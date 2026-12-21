@@ -98,7 +98,7 @@ bool safeMediaName(const std::string& name) {
       MultiByteToWideChar(CP_UTF8, MB_ERR_INVALID_CHARS, name.data(), static_cast<int>(name.size()), nullptr, 0) > 0;
 }
 
-JournalPrefix replayJournal(std::istream& input, const std::atomic<bool>& cancel) {
+JournalPrefix replayJournal(std::istream& input, const std::atomic<bool>& cancel, Json::Array* timeline) {
   JournalPrefix result;
   std::string line;
   char ch;
@@ -133,6 +133,26 @@ JournalPrefix replayJournal(std::istream& input, const std::atomic<bool>& cancel
     } else if (type == "registered") {
       result.warning = "duplicate-registration";
       break;
+    }
+    if (timeline && (type == "marker" || type == "gap-start" || type == "gap-end")) {
+      const auto* payload = row->get("payload");
+      if (timeline->size() >= 8192 || !payload || !payload->isObject()) {
+        result.warning = "invalid-timeline";
+        break;
+      }
+      Json::Object event{{"type", type}, {"elapsedMs", elapsed}};
+      if (type == "marker") {
+        auto label = payload->getString("label"), utc = payload->getString("utc");
+        if (label.size() > 80 || utc.size() > 40) { result.warning = "invalid-marker"; break; }
+        event.emplace("label", label);
+        event.emplace("utc", utc);
+      } else {
+        auto reason = payload->getString("reason");
+        if (reason.size() > 64) { result.warning = "invalid-gap"; break; }
+        event.emplace("slot", row->getNumber("slot"));
+        event.emplace("reason", reason);
+      }
+      timeline->emplace_back(std::move(event));
     }
     result.lastType = type;
     result.elapsedMs = static_cast<std::int64_t>(elapsed);

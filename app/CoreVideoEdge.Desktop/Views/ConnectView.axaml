@@ -104,6 +104,25 @@
           </StackPanel>
         </StackPanel>
       </Border>
+      <Border Classes="panel">
+        <StackPanel Spacing="8">
+          <TextBlock Classes="section" Text="Support" />
+          <TextBlock Classes="secondary" Text="Review a snapshot of recording and relay health. Only the two entries shown here are saved. Nothing is uploaded."
+                     TextWrapping="Wrap" />
+          <Button Classes="ghost" Content="Preview diagnostics" Command="{Binding PreviewSupport}" />
+          <StackPanel IsVisible="{Binding HasSupport}" Spacing="8">
+            <TextBlock Classes="label" Text="summary.txt and diagnostics.json" />
+            <ScrollViewer MaxHeight="260">
+              <SelectableTextBlock Text="{Binding SupportPreview}" Classes="mono" TextWrapping="Wrap" />
+            </ScrollViewer>
+            <WrapPanel>
+              <Button Classes="primary" Content="Save ZIP…" Command="{Binding SaveSupport}" Margin="0,0,8,0" />
+              <Button Classes="ghost" Content="Discard" Command="{Binding CancelSupport}" />
+            </WrapPanel>
+          </StackPanel>
+          <TextBlock Classes="secondary" Text="{Binding SupportNotice}" TextWrapping="Wrap" />
+        </StackPanel>
+      </Border>
     </StackPanel>
   </ScrollViewer>
 </UserControl>

@@ -25,7 +25,7 @@ class TakeJournal {
   static std::filesystem::path defaultIndex();
   bool open(const std::filesystem::path& index, const std::filesystem::path& dir,
             const std::string& id, rpc::Json::Object intended);
-  void post(const char* type, std::int64_t elapsedMs, rpc::Json::Object payload, int slot = 0);
+  bool post(const char* type, std::int64_t elapsedMs, rpc::Json::Object payload, int slot = 0);
   bool finish(bool complete, std::int64_t elapsedMs, rpc::Json::Object payload);
   [[nodiscard]] bool failed() const { return failed_.load() || late_.load(); }
   [[nodiscard]] bool delayed() const;

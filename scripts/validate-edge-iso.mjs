@@ -186,6 +186,11 @@ function checkJournal(dir, manifest, expected) {
   const rows = body.trimEnd().split('\n').map(line => JSON.parse(line));
   check(rows.every((e, i) => e.takeId === id && e.seq === i + 1 && e.schemaVersion === 1 &&
     e.elapsedMs >= (rows[i - 1]?.elapsedMs ?? 0)), 'journal sequence, version and elapsed times');
+  if (recoverTest && !roomMove) {
+    const marks = rows.filter(e => e.type === 'marker');
+    check(marks.length === 1 && marks[0].payload.label === 'Slate 1' && Number.isFinite(Date.parse(marks[0].payload.utc)),
+      'journal records the requested marker with UTC');
+  }
   if (roomMove && expected === 'closed') {
     for (const initial of rows[0].payload.slots) {
       const events = rows.filter(e => e.slot === initial.slot);
@@ -410,6 +415,16 @@ async function main() {
   const start = await send('record-start', plan);
   if (!check(start.ok, `record-start${start.ok ? '' : ': ' + start.error}`)) return;
   const takeStarted = Date.now();
+  if (recoverTest && !roomMove) {
+    const takeId = state.recording.takeId;
+    check(!(await send('mark-take', {takeId:'old',label:'Slate'})).ok &&
+      !(await send('mark-take', {takeId,label:'x'.repeat(81)})).ok &&
+      !(await send('mark-take', {takeId,label:'https://example.invalid'})).ok,
+      'stale, oversize and link markers refused');
+    const marked = await send('mark-take', {takeId,label:'Slate 1'});
+    check(marked.ok && Number.isSafeInteger(marked.elapsedMs) && marked.elapsedMs >= 0,
+      'node measured the marker offset');
+  }
   const original = state.subscriptions;
   const rosterSize = state.participants.length;
   let confirmed = false;

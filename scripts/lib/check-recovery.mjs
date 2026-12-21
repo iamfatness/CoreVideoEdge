@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import { spawn } from 'node:child_process';
 import { createHash } from 'node:crypto';
 import { once } from 'node:events';
-import { createReadStream, mkdirSync, mkdtempSync, readdirSync, realpathSync, writeFileSync } from 'node:fs';
+import { createReadStream, mkdirSync, mkdtempSync, readFileSync, readdirSync, realpathSync, writeFileSync } from 'node:fs';
 import { join, dirname } from 'node:path';
 import { Control, runTool } from './validator-control.mjs';
 
@@ -35,15 +35,15 @@ export async function checkRecovery(exe, profile, original, takeId, check) {
     try {
       const list = await client.send('list-recovery', {root:original});
       assert.ok(list.ok && list.recovery.takes.some(t => t.takeId === takeId));
-      const execute = async (destination, cancel = false, id = takeId) => {
-        const command = destination ? 'recover-copy' : 'verify-take';
+      const execute = async (destination, cancel = false, id = takeId, backup = false) => {
+        const command = backup ? 'backup-take' : destination ? 'recover-copy' : 'verify-take';
         const start = await client.send(command, {takeId:id, destination});
         assert.ok(start.ok && start.jobId);
         if (cancel) {
           assert.equal((await client.send('cancel-job', {jobId:'stale'})).ok, false);
           assert.ok((await client.send('cancel-job', {jobId:start.jobId})).ok);
         }
-        while (job?.jobId !== start.jobId || ['queued','decoding','remuxing','checking-copy'].includes(job.status))
+        while (job?.jobId !== start.jobId || ['queued','decoding','remuxing','checking-copy','copying'].includes(job.status))
           await client.sleep(25);
         return job;
       };
@@ -95,6 +95,43 @@ export async function checkRecovery(exe, profile, original, takeId, check) {
     assert.deepEqual(await hashes(target), published);
     assert.deepEqual(await hashes(original), before);
     check(true, 'full source and copy decode, endpoint comparison, collision refusal and original hashes');
+    const backup = mkdtempSync(join(scratch, 'backup-'));
+    if (JSON.parse(readFileSync(join(original,'manifest.json'),'utf8')).complete) {
+      const copy = (path, cancel=false) => execute(path, cancel, takeId, true);
+      assert.equal((await copy(backup, true)).status, 'cancelled');
+      assert.deepEqual(readdirSync(backup), []);
+      assert.equal((await copy(original)).status, 'failed');
+      const job = await copy(backup);
+      assert.equal(job.status, 'verified', job.message);
+      assert.ok(['shared','unknown'].includes(job.disks));
+      const report = JSON.parse(readFileSync(join(backup,'take-report.json'),'utf8'));
+      assert.equal(report.independentRecorderVerified, false);
+      assert.equal(report.files.length, verify.files.length);
+      assert.ok(!/meetingId|zoomUserIds|persistentId|zoom\.us/i.test(JSON.stringify(report)));
+      if (readFileSync(join(original,'take.events.jsonl'),'utf8').includes('"marker"'))
+        assert.ok(report.timeline.some(e => e.type === 'marker' && e.label === 'Slate 1'));
+      const copied = await hashes(backup);
+      for (const file of report.files) {
+        assert.equal(file.sha256, before[file.file]);
+        assert.equal(file.sha256, copied[file.file]);
+        assert.ok(file.inputWidth > 0 && file.inputHeight > 0 && file.source.tracks.length === 2);
+      }
+      assert.equal((await copy(backup)).status, 'verified');
+      assert.deepEqual(await hashes(backup), copied);
+      const conflict = mkdtempSync(join(scratch,'conflict-'));
+      const file = report.files.at(-1).file;
+      writeFileSync(join(conflict,file), 'bad copy');
+      const bad = await copy(conflict);
+      assert.equal(bad.status,'partial');
+      assert.ok(bad.files.some(f => f.status === 'hash-mismatch'));
+      assert.equal(readFileSync(join(conflict,file),'utf8'),'bad copy');
+      assert.ok(!readdirSync(conflict).some(f => f.endsWith('.partial') || f === 'take-report.json'));
+      assert.deepEqual(await hashes(original), before);
+      check(true,'backup decode, cancellation, hashes, report, shared disk warning, retry and mismatch refusal');
+    } else {
+      assert.equal((await client.send('backup-take',{takeId,destination:backup})).ok,false);
+      check(true,'incomplete take refused for verified handoff');
+    }
     const broken = join(scratch, 'damaged');
     mkdirSync(broken);
     writeFileSync(join(broken, 'ISO-01-Empty.mp4'), 'unreadable');
