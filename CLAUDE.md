@@ -31,6 +31,9 @@ file in the same change as any substantive work.
   Keep local QA data private. Reject missing samples, encoder mismatches
   and changed profiles. A short generated run cannot qualify a show.
 
+- Only request heap reclamation on the drain worker after writers exit.
+  Keep memory thresholds independent of the allocator hint.
+
 - For idle memory diagnosis use --cycles 30 --heap-lab --bin build/isolated-lab/bin
   after building the isolated fake-only lab. Compare allocated and committed
   default heap bytes, process private bytes, threads and handles. Retest the

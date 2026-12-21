@@ -155,6 +155,8 @@ The 30-cycle extension also failed, from 3,649,536 to 4,149,248 private bytes (+
 
 The first isolated heap diagnostic used 30 two-source cycles at 720p30. Every cycle released both writers with 130 controller handles. From first to last idle sample, thread count fell from 12 to 9. Process private bytes rose 3,715,072 to 4,284,416 (+15.3 percent, **fail**). Default heap allocated bytes rose 1,570,926 to 1,594,702 while committed bytes rose 2,125,824 to 2,789,376. This is consistent with retention of free pages. It does not establish stability. Compare with an isolated request to reclaim unused pages after writer drain.
 
+A separate 720p30 lab retest asked Windows to optimize only the node's default heap on the drain worker after stop. Private bytes rose 3,637,248 to 3,801,088 in ten cycles (+4.5 percent) and 3,571,712 to 3,903,488 in a new 30-cycle run (+9.3 percent). The latter ended with 1,611,822 allocated bytes, 2,502,656 committed bytes, nine threads and 130 handles. Both tests passed the original thresholds. The production implementation checks that writers are released first. Retest at 1080p30. No claim of long-run stability.
+
 ### Load retests after d6435de
 
 | Synthetic Windows x64 profile | Measured result | Decision |

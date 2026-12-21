@@ -636,6 +636,12 @@ void EdgeController::stopTake(const std::string& reason, StopCause cause) {
     operation_ = std::async(std::launch::async, [this, key = take_.key(), at = take_.stopAt(),
                                                 reason = take_.stopReason()] {
       session_.stop(at, reason);
+      // Release unused low-fragmentation heap pages between takes only.
+      // This hint runs on the drain worker and never decides media success.
+      if (session_.released()) {
+        HEAP_OPTIMIZE_RESOURCES_INFORMATION trim{HEAP_OPTIMIZE_RESOURCES_CURRENT_VERSION, 0};
+        HeapSetInformation(GetProcessHeap(), HeapOptimizeResources, &trim, sizeof(trim));
+      }
       return Completion{key, Work::Drain, session_.diskWarning()};
     });
     for (const auto& source : armedSources_) sendIsoDemand(source.slot, 0);
