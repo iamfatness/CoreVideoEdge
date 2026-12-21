@@ -20,7 +20,7 @@ while (!$owner.HasExited) {
   $due += 5000
   $now = $clock.ElapsedMilliseconds
   $tree = @(Get-CimInstance -Query 'SELECT ProcessId, ParentProcessId, Name FROM Win32_Process' |
-    Where-Object Name -Match '^(corevideo-edge(-iso|-ndi-probe)?|corevideo-zoom-engine(-fake)?|ffmpeg)\.exe$')
+    Where-Object Name -Match '^(corevideo-edge(-iso(-lab)?|-stall-lab|-ndi-probe)?|corevideo-zoom-engine(-fake)?|ffmpeg)\.exe$')
   $parents = @{$Validator=$true}
   foreach ($pass in 1..4) {
     foreach ($entry in $tree) {
@@ -53,7 +53,7 @@ while (!$owner.HasExited) {
         [Math]::Round(($used - $prior[$identity].used) * 100 / ($now - $prior[$identity].at) / $logical,3)
       }
       $measured[$identity] = @{used=$used; at=$now}
-      [ordered]@{ role=$p.ProcessName; pid=$procId; privateBytes=$p.PrivateMemorySize64; handles=$p.HandleCount
+      [ordered]@{ role=$p.ProcessName; pid=$procId; privateBytes=$p.PrivateMemorySize64; handles=$p.HandleCount; threads=$p.Threads.Count
         cpuPct=$cpu; gpuPeakEnginePct=$util[$procId] }
     } catch { if (!$p.HasExited) { throw } }
   }

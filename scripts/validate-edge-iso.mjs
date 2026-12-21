@@ -57,6 +57,9 @@ const cycleCount = args.cycles === 'true' ? 10 : Number(args.cycles ?? 0);
 if (args.cycles && (!Number.isInteger(cycleCount) || cycleCount < 10 || cycleCount > 100))
   throw new Error('Choose 10 to 100 cycles.');
 const cycleTest = cycleCount > 0;
+const heapLab = args['heap-lab'] === 'true';
+if (heapLab && (!fake || !cycleTest || rehearsal))
+  throw new Error('Heap diagnostics require synthetic cycles in the isolated lab.');
 if (cycleTest && (!fake || failManifest || crashNode || roomMove || args.feeds || args['recover-test']))
   throw new Error('Run the ten-cycle check separately on the fake engine without faults or relay tests.');
 const software = args.software === 'true';
@@ -127,16 +130,16 @@ function saveReport() {
     tools, checks, passed: failures.length === 0,
   }, null, 2) + '\n');
 }
-const exe = join(bin, 'corevideo-edge.exe');
+const exe = join(bin, heapLab ? 'corevideo-edge-stall-lab.exe' : 'corevideo-edge.exe');
 try {
   if (!existsSync(exe)) throw new Error('Missing node executable. Build first.');
   for (const name of ['ffprobe', 'ffmpeg']) {
     tools[name] = runTool(name, ['-version'], { encoding: 'utf8', timeout: 10000 }).stdout.split(/\r?\n/)[0];
   }
-  if (rehearsal) {
+  if (rehearsal || cycleTest) {
     tools.commit = runTool('git', ['-C', root, 'rev-parse', 'HEAD'], {encoding:'utf8'}).stdout.trim();
     tools.dirty = Boolean(runTool('git', ['-C', root, 'status', '--porcelain'], {encoding:'utf8'}).stdout.trim());
-    tools.build = Object.fromEntries([exe, join(bin,'corevideo-edge-iso.exe'), join(bin,'corevideo-zoom-engine-fake.exe')]
+    tools.build = Object.fromEntries([exe, join(bin,heapLab ? 'corevideo-edge-iso-lab.exe' : 'corevideo-edge-iso.exe'), join(bin,'corevideo-zoom-engine-fake.exe')]
       .map(file => [file.slice(bin.length + 1),createHash('sha256').update(readFileSync(file)).digest('hex')]));
   }
   tools.node = process.version;
@@ -559,9 +562,12 @@ async function main() {
       if (!await waitFor(() => sampler.last()?.utc >= after, 12000, 'idle process sample')) return false;
       const sample = sampler.last();
       const node = sample.processes.find(p => p.pid === child.pid);
-      if (!check(node && !sample.processes.some(p => p.role === 'corevideo-edge-iso'),
+      if (!check(node && !sample.processes.some(p => /^corevideo-edge-iso(-lab)?$/.test(p.role)),
           'all ISO helpers exited after cycle ' + (cycles.length + 1))) return false;
-      cycles.push({privateBytes:node.privateBytes, handles:node.handles});
+      if (heapLab && !check(state.labHeap?.allocated > 0 && state.labHeap.committed >= state.labHeap.allocated,
+          'idle default heap counters available')) return false;
+      cycles.push({privateBytes:node.privateBytes, handles:node.handles, threads:node.threads,
+        ...(heapLab ? {labHeap:state.labHeap} : {})});
       return true;
     }
     if (!await sampleIdle()) return;

@@ -93,6 +93,8 @@ The hosted [Windows job](https://github.com/iamfatness/CoreVideoEdge/actions/run
 
 The first relay implementation deferred teardown but still needed the vendor call to return before node exit. Use a separate Windows job per routed sender with a credential-limited environment, a fixed status channel and independent progress deadline. Failed termination quarantines the slot until restart. The isolated writer and relay now share the handle and job launch code. Recheck startup, forced exit, receiver failure, healthy media and resource use. The lab uses a simulated sink and cannot establish actual network behavior.
 
+[Windows at dfe8690](https://github.com/iamfatness/CoreVideoEdge/actions/runs/50867937868) passed a blocked S2 relay with state replies in 1 ms, recording stop in 78 ms, both independent 11.48 s files decoded without reported loss and feeds cleared in 563 ms. The 720p30 file check measured 40.6 ms worst skew across five pairs. A CPU SRT reconnect reported 156,960 discarded audio frames including the deliberate interruption and 17.4 ms worst file skew. The local SDK build passed 149 native and 209 managed tests. [PR CodeQL](https://github.com/iamfatness/CoreVideoEdge/actions/runs/50867924059) returned zero results for all three languages. The C++ log counted 85 indexed headers without naming them. Main still reported 29 open alerts, with no open Dependabot or secret scanning alerts and no repository advisories.
+
 ## 05 · Take registration and durable events
 
 - Local SDK build passed 133 native and 198 managed tests. New tests cover exclusive ownership, flush order, registration collisions, retained incomplete entries, oversized events and manifest failure.
@@ -174,6 +176,27 @@ A deterministic test reproduces one possible cause. Two arrivals can map to the 
 The SRT CPU option explicitly selects libx264 for relay video only. Automatic relay selection remains the default. The state reports connected encoder paths and audio frames dropped by the bounded SRT queue. The updated rehearsal requires the selected paths, zero sender skips and zero unexpected queue losses. One receiver can be interrupted deliberately. Losses during that interval are reported separately. Local tests passed 149 native, 209 managed and nine harness cases. [Windows at b3f8945](https://github.com/iamfatness/CoreVideoEdge/actions/runs/50866759274) passed with one libx264 SRT receiver, a deliberate disconnect and reconnect, 64,320 discarded relay audio frames including the outage and 20.7 ms worst ISO skew over 15 pairs. The discarded frames are relay queue losses, separate from file integrity. The follow-up clears any queued audio on reconnect before restarting with the latest picture.
 
 Verify eight simultaneous SRT receivers, real Pro reception, transmission stalls and deployment capacity. The earlier automatic profile remains unqualified.
+
+### One-hour diagnostic with two hardware writers
+
+The synthetic e0707f7 development build (dirty packaging tree) recorded two 1080p30 sources for one hour. It had no relay or live Comms. Both files ended together. All 1,800 slates were present with no extras. Worst camera spread was 7.1 ms. Worst paired skew was 17.1 and 18.6 ms with changes of −4.2 and +1.6 ms. Across 720 samples the peak per-process CPU was 0.659%, peak attributed GPU engine 2.5%, peak private bytes 147,390,464, maximum handles 620 and peak sampled drive write latency 0.94 ms. These process peaks do not measure aggregate machine headroom.
+
+**Resource review required.** The table gives private bytes in KiB and handle medians after the ten-minute warmup. A short separate copy drill ran during warmup and development builds shared the machine during part of the run.
+
+| Process | 10–20 min | 20–30 | 30–40 | 40–50 | 50–60 | Change | Handles, first to last |
+|---|---:|---:|---:|---:|---:|---:|---:|
+| Controller | 3836 | 4104 | 4172 | 4024 | 4028 | +5.0% | 141 to 141 |
+| Writer A | 134168 | 134168 | 134172 | 134184 | 134588 | +0.31% | 609 to 607 |
+| Writer B | 136464 | 136476 | 136928 | 137816 | 137816 | +0.99% | 603 to 601 |
+| Fake engine | 5500 | 5500 | 5500 | 5500 | 5500 | 0% | 66 to 66 |
+
+All three Edge processes triggered the three-window increase check. The controller later dropped and one writer leveled off. Private bytes cannot identify outstanding allocations. Keep the check and repeat on the deployment profile.
+
+### Isolated relay retests using dfe8690 binaries
+
+The two-source 30 s NDI receiver interruption passed with all 15 marks, worst skew 39.6 ms and spread 0.8 ms. The eight-source 60 s NDI check with three silent guests passed all eight hardware paths and local receivers. Each stayed through stop, measured 30.00–30.01 fps and reported zero sender skips. All 30 slates were present. Worst paired skew was 15.8 ms, camera spread 4.5 ms and file-end spread zero. Twelve resource samples measured peak process private bytes of 136,581,120. The worst write and flush in the probe was 42.770 ms.
+
+A separate eight-source CPU SRT rehearsal failed before capture. The storage check wrote 683,212,800 bytes with one missed deadline and a 128.673 ms worst write and flush. A lab rebuild overlapped the drive check. Retain the failure independently of any subsequent result.
 
 ## 10 · Handoff
 

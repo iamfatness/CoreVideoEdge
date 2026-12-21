@@ -11,9 +11,10 @@ function median(rows) {
 export function growth(samples, start, end) {
   const warnings = [];
   const windows = [];
+  const medians = [];
   for (let t = start + 600000; t + 600000 <= end; t += 600000)
     windows.push(samples.filter(s => s.utc >= t && s.utc < t + 600000));
-  if (windows.length < 3) return {status:'untested', warnings};
+  if (windows.length < 3) return {status:'untested', warnings, medians};
   const pids = new Set(windows.flat().flatMap(s => s.processes.map(p => p.pid)));
   for (const pid of pids) {
     const groups = windows.map(rows => rows.flatMap(s => s.processes.filter(p => p.pid === pid)));
@@ -21,13 +22,20 @@ export function growth(samples, start, end) {
       warnings.push({pid, issue:'missing samples or process change'});
       continue;
     }
+    const summary = {pid, role:groups[0][0].role, counts:groups.map(g => g.length)};
+    medians.push(summary);
     for (const key of ['privateBytes', 'handles']) {
+      if (groups.some(g => g.some(p => !Number.isSafeInteger(p[key]) || p[key] < 0))) {
+        warnings.push({pid, key, issue:'invalid counter'});
+        continue;
+      }
       const values = groups.map(g => median(g.map(p => p[key])));
+      summary[key] = values;
       const monotonic = values.some((v,i) => i > 1 && v > values[i-1] && values[i-1] > values[i-2]);
       if (values.at(-1) > values[0] * 1.10 || monotonic) warnings.push({pid, key, values, monotonic});
     }
   }
-  return {status: warnings.length || !pids.size ? 'review' : 'pass', warnings};
+  return {status: warnings.length || !pids.size ? 'review' : 'pass', warnings, medians};
 }
 
 export function monitor({node, outDir, here, check, state}) {

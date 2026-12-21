@@ -1320,6 +1320,17 @@ Json EdgeController::buildState() const {
       {"recordFolder", recordFolder_},
       {"filePrefix", filePrefix_},
   };
+#ifdef EDGE_STALL_LAB
+  // Windows may retain free pages. Compare live default heap allocations
+  // with commit and process private bytes only between synthetic takes.
+  if (!take_.busy()) {
+    HEAP_SUMMARY summary{};
+    summary.cb = sizeof(summary);
+    if (HeapSummary(GetProcessHeap(), 0, &summary))
+      state.emplace("labHeap", Json::Object{{"allocated", static_cast<double>(summary.cbAllocated)},
+                                           {"committed", static_cast<double>(summary.cbCommitted)}});
+  }
+#endif
   state.emplace("capabilities", Json::Object{{"recordingLifecycle", 1}, {"recoveryCatalog", 1}, {"mediaJobs", 1}, {"storagePlan", 1}, {"confirmRebind", 1}, {"sustainedStorage", 1}, {"markers", 1}, {"backup", 1}});
   state.emplace("rosterRevision", std::to_string(rosterRevision_));
   const auto& defaults = options_.config.plan;

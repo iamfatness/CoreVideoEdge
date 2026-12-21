@@ -95,7 +95,13 @@ test('slate comparison counts missing, extra and late events throughout the take
 test('resource review excludes warmup and catches growth and incomplete windows', () => {
   const samples = Array.from({length:720}, (_,i) => ({utc: i * 5000, processes: [
     {pid:10, privateBytes:i < 120 ? 9999 : 100, handles:20}]}));
-  assert.equal(growth(samples,0,3600000).status, 'pass');
+  const stable = growth(samples,0,3600000);
+  assert.equal(stable.status, 'pass');
+  assert.deepEqual(stable.medians[0].privateBytes, [100,100,100,100,100]);
+  assert.deepEqual(stable.medians[0].counts, [120,120,120,120,120]);
+  samples[125].processes[0].privateBytes = null;
+  assert.equal(growth(samples,0,3600000).warnings[0].issue, 'invalid counter');
+  samples[125].processes[0].privateBytes = 100;
   assert.equal(growth(samples,0,600000).status, 'untested');
   assert.equal(growth(samples.slice(240),0,3600000).status, 'review');
   samples.forEach((s,i) => { s.processes[0].privateBytes += Math.floor(i/120); });

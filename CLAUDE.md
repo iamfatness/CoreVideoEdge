@@ -19,6 +19,11 @@ file in the same change as any substantive work.
   Keep local QA data private. Reject missing samples, encoder mismatches
   and changed profiles. A short generated run cannot qualify a show.
 
+- For idle memory diagnosis use --cycles 30 --heap-lab --bin build/isolated-lab/bin
+  after building the isolated fake-only lab. Compare allocated and committed
+  default heap bytes, process private bytes, threads and handles. Retest the
+  shipping build independently. Do not use the lab as release evidence.
+
 - Require operator confirmation after a guest discontinuity. Preserve recording
   slots, clear Comms keys and latches and require fresh audio and video bindings.
   Never use names as proof or persist SDK identity values. Run --room-move with
