@@ -14,19 +14,14 @@ standard, about 100 Mbps with Enhanced Media / HBM; a 1080p30 feed is about
 4-6 Mbps). One CoreVideo Pro client tops out around 8 high-quality feeds. Each
 Edge adds another full-quality budget. Resolution is never traded for count.
 
-v1 is three features lifted from CoreVideo Pro, and nothing else:
+Edge joins muted with its camera off. Route up to eight guests, check the
+delivered picture in Monitor and arm only the slots you want to record.
+Each armed slot gets one MP4 with isolated pre-mix audio and a shared start
+time. Optional NDI or SRT feeds carry routed guests to Pro. Comms provides
+talkback for an eligible host or co-host.
 
-1. **Zoom sign-in and join**: Pro's OAuth broker flow
-   (`https://corevideo.iamfatness.us`), joins muted with the camera off.
-2. **Sources**: the meeting roster; the operator (or `edge.json`) picks which
-   participants this node subscribes to. Hard cap 6 at 1080p by default. The
-   meeting is never auto-subscribed.
-3. **ISO record**: one MP4 per selected source (that source's video plus its
-   isolated, pre-mix audio, silence-filled on one shared epoch), plus
-   `manifest.json`.
-
-Those files are the v1 hand-off. Live relay to CoreVideo Pro is out of scope
-for v1 (the relay sketched in `SPEC.md` is not implemented).
+See the [architecture review and recording release checklist](docs/RECORDING-REVIEW.md)
+for measured results, remaining risks and rehearsal steps.
 
 ```
 <RecordingFolder>/<prefix>-<yyyymmdd-hhmmss>/
@@ -51,13 +46,13 @@ for v1 (the relay sketched in `SPEC.md` is not implemented).
 ## Build (Release, Windows x64)
 
 Needs Visual Studio 2022+ with the C++ x64 tools, CMake 3.24+ and Ninja (both
-ship with Visual Studio), the .NET 9 SDK, and for the real engine the Zoom
+ship with Visual Studio), the .NET 10 SDK, and for the real engine the Zoom
 Meeting SDK for Windows. The SDK is **not** in git. Edge builds against the
 Meeting SDK **7.1.5.43953** (the talkback controller Comms needs;
 the OBS plugin and ZComms ship on it too). Pro is still on 7.0.5.
 
 ```powershell
-$env:ZOOM_SDK_DIR = 'C:\path\to\zoom-sdk-windows-7.0.5.39292\x64'   # folder with h\zoom_sdk.h and lib\sdk.lib
+$env:ZOOM_SDK_DIR = 'C:\path\to\zoom-sdk-windows-7.1.5.43953\x64'   # folder with h\zoom_sdk.h and lib\sdk.lib
 .\scripts\build.ps1            # native node + real and fake engines + app, runs the native and .NET test suites
 .\scripts\build.ps1 -Dist      # also stages dist\CoreVideoEdge (app + node + engine + SDK runtime) for an Edge machine
 .\scripts\build.ps1 -NoZoomEngine   # a machine without the SDK: fake engine only
@@ -75,7 +70,7 @@ dotnet test app\CoreVideoEdge.Tests\CoreVideoEdge.Tests.csproj -c Release -p:Pla
 
 Outputs: `build\bin\corevideo-edge.exe`, `corevideo-zoom-engine.exe` (with the
 SDK runtime copied beside it), `corevideo-zoom-engine-fake.exe`;
-`app\CoreVideoEdge.Desktop\bin\x64\Release\net9.0\CoreVideoEdge.exe`.
+`app\CoreVideoEdge.Desktop\bin\x64\Release\net10.0\CoreVideoEdge.exe`.
 
 ## Windows beta (installer + GitHub pre-release)
 
@@ -99,6 +94,10 @@ Release id `beta-YYYY-MM-DD-<sha7>`. Publish: push the tag, then
 `gh release create <id> --prerelease --title "CoreVideo Edge <id>" --notes-file <notes>`
 with the five files. Never publish the `sdk-assets` draft.
 
+The release script includes .NET 10.0.16 by default. Before packaging, check
+the [current .NET 10 patch](https://dotnet.microsoft.com/en-us/platform/support/policy/dotnet-core)
+and pass `-RuntimeVersion` for a newer patch. Check `dotnetRuntime` in the build manifest.
+
 Not in the package: the NDI runtime (NDI feeds; install NDI 6 Runtime/Tools)
 and FFmpeg (SRT feeds; on `PATH` or `COREVIDEO_FFMPEG_DIR`). Uninstalling keeps
 settings and sign-in (`%LOCALAPPDATA%\CoreVideoEdge`) and recordings.
@@ -115,7 +114,9 @@ on PATH.
 
 ```powershell
 node scripts\validate-edge-iso.mjs                          # 4 ISOs, 20 s, 30 fps
-node scripts\validate-edge-iso.mjs --sources 6 --seconds 60  # the full cap
+node scripts\validate-edge-iso.mjs --sources 8 --seconds 60 --silent 3  # the full cap
+node scripts\validate-edge-iso.mjs --sources 2 --seconds 10 --fail-manifest  # fake only
+node scripts\validate-edge-iso.mjs --sources 3 --seconds 16 --crash-node     # fake only
 node scripts\validate-edge-iso.mjs --sources 6 --seconds 30 --fps 60
 node scripts\validate-edge-iso.mjs --sources 6 --seconds 50 --silent 3   # 3 guests never speak
 node scripts\validate-edge-iso.mjs --sources 6 --seconds 30 --room-move  # breakout move mid-take and back
@@ -136,8 +137,9 @@ It passes only if each ISO has h264 1920x1080 video **and** aac 48 kHz stereo
 audio, both tracks end together, all ISOs end together, no arrival was lost,
 the encoder never held more than 30 unwritten frames and dropped none,
 the frame count matches the source rate, and the fake's synthetic clap
-(a white frame plus an audio burst at the same instant) lines up within one
-frame inside each file and across files.
+(a white flash plus an audio burst at the same instant) lines up within
+45 ms inside each file and 40 ms across files. Fault tests have separate
+expectations in the recording checklist.
 
 To check the files yourself:
 
@@ -198,8 +200,8 @@ Design: `docs/superpowers/specs/2026-11-09-edge-to-pro-ndi-srt-design.md`.
 ## Run the operator app
 
 ```powershell
-.\app\CoreVideoEdge.Desktop\bin\x64\Release\net9.0\CoreVideoEdge.exe          # real Zoom
-.\app\CoreVideoEdge.Desktop\bin\x64\Release\net9.0\CoreVideoEdge.exe --fake   # synthetic meeting (header says FAKE ENGINE)
+.\app\CoreVideoEdge.Desktop\bin\x64\Release\net10.0\CoreVideoEdge.exe          # real Zoom
+.\app\CoreVideoEdge.Desktop\bin\x64\Release\net10.0\CoreVideoEdge.exe --fake   # synthetic meeting (header says FAKE ENGINE)
 ```
 
 The app finds `corevideo-edge.exe` beside itself, then in `build\bin` up the
@@ -260,7 +262,7 @@ node scripts\capture-ui-fixtures.mjs build\bin\corevideo-edge.exe out\captures D
 
 ### macOS (not built yet)
 
-`CoreVideoEdge.Core` and the app target plain `net9.0`. Two seams are
+`CoreVideoEdge.Core` and the app target plain `net10.0`. Two seams are
 Windows-only today and fail loudly elsewhere: token protection
 (`EdgeSecretProtection`: DPAPI on Windows; macOS refuses to store tokens until
 the Keychain store is written) and the `corevideo://` registration

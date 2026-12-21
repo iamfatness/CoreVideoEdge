@@ -5,6 +5,11 @@ file in the same change as any substantive work.
 
 ## Scope
 
+- 2026-12-21 recording review. Build the operator with .NET 10. Keep the
+  miniaudio edits listed in `native/zoom-engine/engine/comms/PORTED.md`.
+  Read `docs/RECORDING-REVIEW.md` for the release gates, including fake-only
+  crash and manifest tests. A finalized file can still have media warnings.
+
 - 2026-11-08 (v1): Zoom sign-in + join, Sources (subscribe a subset), ISO record.
 - 2026-11-09 (owner, v2): routing (Subscribe + ISO, cap 8), Monitor with live
   previews, Engine On, breakout-room survival, record format (1080p/720p,
