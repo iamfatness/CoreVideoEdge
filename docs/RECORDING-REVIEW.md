@@ -40,6 +40,11 @@ Run [the build](../scripts/build.ps1) with the SDK path from the [README](../REA
 
 ## Prioritized feature work
 
+The [recording reliability specification](superpowers/specs/2026-12-21-recording-reliability-design.md)
+defines the proposed behavior and acceptance criteria. The [implementation plan](superpowers/plans/2026-12-21-recording-reliability.md)
+orders the work and lists tests, dependencies and release decisions. Its capacity
+example adds a finalization reserve to the planning margin above.
+
 | Priority | Change | Acceptance test |
 |---|---|---|
 | P0 | **Recovery on launch.** Journal start, slot identity, last advancing media time and stop reason. Find unfinished takes, verify each track and offer recovery to a new file. Preserve originals. | Interrupt at start, mid-take and during stop. Every partial take is visible. Recoverable files decode, and the report quantifies missing time per ISO. |

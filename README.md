@@ -22,6 +22,9 @@ talkback for an eligible host or co-host.
 
 See the [architecture review and recording release checklist](docs/RECORDING-REVIEW.md)
 for measured results, remaining risks and rehearsal steps.
+The [reliability specification](docs/superpowers/specs/2026-12-21-recording-reliability-design.md)
+and [implementation plan](docs/superpowers/plans/2026-12-21-recording-reliability.md)
+describe proposed work for production recording.
 
 ```
 <RecordingFolder>/<prefix>-<yyyymmdd-hhmmss>/

@@ -5,6 +5,12 @@ file in the same change as any substantive work.
 
 ## Scope
 
+- Recording reliability is proposed in
+  `docs/superpowers/specs/2026-12-21-recording-reliability-design.md`.
+  Follow `docs/superpowers/plans/2026-12-21-recording-reliability.md` for
+  dependencies and gates. Keep proposed commands out of the current API
+  reference until implemented and tested.
+
 - 2026-12-21 recording review. Build the operator with .NET 10. Keep the
   miniaudio edits listed in `native/zoom-engine/engine/comms/PORTED.md`.
   Read `docs/RECORDING-REVIEW.md` for the release gates, including fake-only
