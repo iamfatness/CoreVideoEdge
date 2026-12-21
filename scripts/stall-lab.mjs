@@ -1,15 +1,18 @@
 // Disposable fake node only. A completed measurement can include a FAILED deadline.
 import { spawn } from 'node:child_process';
-import { mkdirSync, mkdtempSync, writeFileSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, rmdirSync, writeFileSync } from 'node:fs';
 import { join, resolve } from 'node:path';
 import { setTimeout as delay } from 'node:timers/promises';
 import { Control, runTool } from './lib/validator-control.mjs';
 
 const [point, seconds = '10'] = process.argv.slice(2);
-if (!['open', 'video', 'audio', 'finalize', 'disk', 'journal', 'pipe', 'sink', 'hardware', 'baseline', 'relay'].includes(point)
+if (!['open', 'video', 'audio', 'finalize', 'disk', 'journal', 'pipe', 'sink', 'hardware', 'baseline', 'relay', 'reserve', 'reserve-manifest', 'late-space'].includes(point)
     || !['10', '65'].includes(seconds)) throw Error('Expected stall stage and 10 or 65 seconds');
 const isolated = process.argv.includes('--isolated');
 const cancel = process.argv.includes('--cancel-open');
+const manifestFailure = point === 'reserve-manifest';
+const capacity = point === 'reserve' || manifestFailure || point === 'late-space';
+if (capacity && (!isolated || seconds !== '10')) throw Error('Use the isolated capacity drill with 10 seconds');
 const eof = process.argv.includes('--eof');
 const continueCapture = process.argv.includes('--continue');
 const count = Number(process.argv.find(a => a.startsWith('--sources='))?.split('=')[1]
@@ -80,6 +83,8 @@ async function send(cmd, fields, allowFailure = false) {
   const sent = ms();
   const result = await control.send(cmd, fields);
   trace.commands.push({ cmd, sent, duration: ms() - sent, ok: result.ok });
+  if (point === 'late-space' && cmd === 'record-start' && !result.error?.includes('Not enough disk space'))
+    throw Error('Start refusal did not identify late capacity loss');
   if (!allowFailure && !result.ok) throw Error('Rejected ' + cmd);
 }
 async function until(test, label, limit = 15000) {
@@ -98,8 +103,9 @@ try {
     await send('subscribe', { participantId: p.id, on: true });
   await send('set-record-folder', { path: dir });
   await until(() => state.participants.filter(p => p.received?.receiving).length === count, 'media');
-  const refused = cancel || (isolated && ['open','disk'].includes(point) && seconds === '65');
-  const begin = send('record-start', {}, refused);
+  if (capacity) await send('record-preflight', {mode:'quick', plannedMinutes:2, reserveBytes:2**31});
+  const refused = point === 'late-space' || cancel || (isolated && ['open','disk'].includes(point) && seconds === '65');
+  const begin = send('record-start', capacity ? {plannedMinutes:2, reserveBytes:2**31} : {}, refused);
   await Promise.all([begin, control.sleep(500).then(async () => {
     await send('state');
     if (!cancel) return;
@@ -116,7 +122,21 @@ try {
       throw Error('Unexpected partial start');
   } else {
     await until(() => state?.recording?.active && state.recording.streams.length === count, 'recording');
-    if (point === 'relay') {
+    if (capacity) {
+      const rec = () => state.recording;
+      const has = text => rec().warnings?.some(w => w.includes(text));
+      await until(() => rec().remainingSeconds > 0 && rec().remainingSeconds < 600 &&
+        has('Fewer than ten usable minutes'), 'urgent low capacity', 1500);
+      trace.lowMs = rec().elapsedMs;
+      await until(() => rec().remainingSeconds === 0 && has('Storage reserve reached'), 'reserve', 6000);
+      trace.reserveMs = rec().elapsedMs;
+      if (!manifestFailure) {
+        await until(() => rec().remainingSeconds === undefined && has('drive offline'), 'lost volume', 6000);
+        trace.offlineMs = rec().elapsedMs;
+      }
+      if (!rec().active || rec().phase !== 'recording' || trace.reserveMs > 6000 ||
+          (trace.offlineMs && trace.offlineMs > 11500)) throw Error('Late warning or automatic stop');
+    } else if (point === 'relay') {
       await send('set-feeds', {mode:'ndi'});
       await until(() => trace.events.some(e => e.text.startsWith('begin relay isolated')), 'blocked relay');
       const slot = () => state.feeds.slots.find(f => f.slot === 2);
@@ -151,6 +171,11 @@ try {
     if (eof) {
       control.expectExit();
       child.stdin.end();
+    } else if (manifestFailure) {
+      const temp = join(state.recording.sessionDir, 'manifest.json.tmp');
+      mkdirSync(temp);
+      try { await send('record-stop', {}, true); }
+      finally { rmdirSync(temp); }
     } else if (point === 'pipe') {
       // Fill the stdout pipe with forced snapshots before sending stop.
       child.stdout.pause();
@@ -217,7 +242,9 @@ try {
   }
   if (point === 'hardware' && trace.files.find(f => f.slot === 2)?.encoder !== 'software')
     throw Error('Missing software fallback');
-  if (!refused && !eof && !timedOut && isolated && point !== 'journal' && !stop.ok)
+  if (manifestFailure && (stop.ok || state.recording.phase !== 'incomplete' ||
+      !state.recording.warning?.includes('manifest.json'))) throw Error('Manifest failure masked by disk warning');
+  if (!refused && !manifestFailure && !eof && !timedOut && isolated && point !== 'journal' && !stop.ok)
     throw Error('Unexpected stop failure');
   if (isolated && trace.files.some(f => (!timedOut || f.slot !== 2) &&
       (!f.decodes || f.videoDropped || f.videoLost || f.audioLostPackets)))
@@ -233,6 +260,6 @@ try {
   console.log(JSON.stringify({ run: dir.split(/[\\/]/).pop(), complete: Boolean(trace.complete),
     commands: trace.commands.filter(c => /state|record-(start|stop)/.test(c.cmd)),
     events: trace.events.filter(e => !e.text.includes('src=')), files: trace.files,
-    relayReleaseMs: trace.relayReleaseMs,
+    relayReleaseMs: trace.relayReleaseMs, lowMs: trace.lowMs, reserveMs: trace.reserveMs, offlineMs: trace.offlineMs,
     peakMiB: Math.round(Math.max(...trace.privateBytes.map(r => r.bytes)) / 1048576) }));
 }

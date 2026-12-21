@@ -89,7 +89,13 @@ std::string IsoSession::prepare(const IsoSessionRequest& request, const std::ato
 #ifdef EDGE_STALL_LAB
   lab::block("disk", 2);
 #endif
-  const auto space = std::filesystem::space(folder, ec);
+  auto space = std::filesystem::space(folder, ec);
+#ifdef EDGE_STALL_LAB
+  if (lab::selected("late-space")) {
+    core::nativeLogf("[lab] begin late-space at start\n");
+    space.available = 1;
+  }
+#endif
   if (cancelled.load()) return "Opening cancelled.";
   if (ec) return "Cannot read free space for " + utf8Path(folder) + ": " + ec.message() + ".";
   const auto disk = estimateDisk(space.available, request.sources.size(), request.writer, request.plan);
@@ -404,6 +410,22 @@ void IsoSession::pollStorage(bool probe) {
       const auto bytes = std::filesystem::file_size(path, ec);
       result.bytes.push_back(ec || bytes > INT64_MAX ? -1 : static_cast<std::int64_t>(bytes));
     }
+#ifdef EDGE_STALL_LAB
+    if (lab::selected("reserve") || lab::selected("reserve-manifest")) {
+      // First poll below ten usable minutes, second at the reserve,
+      // then simulate an inaccessible drive. Never fill the host disk.
+      static std::atomic<int> polls{0};
+      const auto poll = polls++;
+      core::nativeLogf("[lab] begin %s poll=%d\n",
+                      lab::selected("reserve") ? "reserve" : "reserve-manifest", poll);
+      if (poll < 2) result.available = (2ull << 30) + (poll == 0 ? 256ull << 20 : 0);
+      else {
+        result.available.reset();
+        result.warning = "Cannot read free space on the record volume: drive offline.";
+        for (auto& bytes : result.bytes) bytes = -1;
+      }
+    }
+#endif
     result.measuredAt = steadyNow100ns();
     return result;
   });

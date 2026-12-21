@@ -17,6 +17,7 @@
 //   6. no ISO arrival was lost; frame count matches the source rate
 //   7. (fake) the synthetic clap lines up: A/V inside each ISO, and across ISOs
 
+import { rehearsalProfile, matchesRehearsal } from './lib/rehearsal-profile.mjs';
 import { monitor } from './lib/recording-resources.mjs';
 import { createHash } from 'node:crypto';
 import { startReceivers } from './lib/relay-rehearsal.mjs';
@@ -53,6 +54,8 @@ if ((args['crash-node'] || args['fail-manifest']) && (!fake || (crashNode && fai
   throw new Error('Select one fault per fake-engine run only.');
 if (crashNode && !(seconds >= 10)) throw new Error('Use at least 10 seconds for the crash test.');
 const rehearsal = args.rehearsal === 'true';
+const priorRun = args['require-rehearsal'];
+if (priorRun && !rehearsal) throw Error('A profile comparison requires a new --rehearsal run.');
 const cycleCount = args.cycles === 'true' ? 10 : Number(args.cycles ?? 0);
 if (args.cycles && (!Number.isInteger(cycleCount) || cycleCount < 10 || cycleCount > 100))
   throw new Error('Choose 10 to 100 cycles.');
@@ -121,12 +124,12 @@ mkdirSync(baseDir, { recursive: true });
 const outDir = mkdtempSync(join(baseDir, 'run-'));
 console.log('Validation run:', outDir);
 const tools = {};
-let resources, storage, sampler, encoders, cycles, slateEvidence;
+let resources, storage, sampler, encoders, cycles, slateEvidence, testedProfile;
 function saveReport() {
   writeFileSync(join(outDir, 'results.json'), JSON.stringify({
     schemaVersion: 1, startedUtc, endedUtc: new Date().toISOString(), engine,
     profile: { wantSources, seconds, fps, silent, roomMove, crashNode, failManifest, feeds, concurrent, srtSoftware, cycle, formatHeight, formatFps },
-    rehearsal, software, bitrate, minutes, storage, encoders, resources, cycles, slateEvidence,
+    rehearsal, rehearsalProfile:testedProfile, software, bitrate, minutes, storage, encoders, resources, cycles, slateEvidence,
     tools, checks, passed: failures.length === 0,
   }, null, 2) + '\n');
 }
@@ -139,7 +142,9 @@ try {
   if (rehearsal || cycleTest) {
     tools.commit = runTool('git', ['-C', root, 'rev-parse', 'HEAD'], {encoding:'utf8'}).stdout.trim();
     tools.dirty = Boolean(runTool('git', ['-C', root, 'status', '--porcelain'], {encoding:'utf8'}).stdout.trim());
-    tools.build = Object.fromEntries([exe, join(bin,heapLab ? 'corevideo-edge-iso-lab.exe' : 'corevideo-edge-iso.exe'), join(bin,'corevideo-zoom-engine-fake.exe')]
+    const binaries = [exe, join(bin,heapLab ? 'corevideo-edge-iso-lab.exe' : 'corevideo-edge-iso.exe'), join(bin,'corevideo-zoom-engine-fake.exe')];
+    if (feeds === 'ndi') binaries.push(join(bin,'corevideo-edge-ndi-probe.exe'));
+    tools.build = Object.fromEntries(binaries
       .map(file => [file.slice(bin.length + 1),createHash('sha256').update(readFileSync(file)).digest('hex')]));
   }
   tools.node = process.version;
@@ -397,6 +402,19 @@ async function main() {
         'sustained write ' + storage?.bytesWritten + ' bytes in ' + storage?.elapsedMs + ' ms, worst flush ' +
         storage?.worstWriteUs + ' us, missed deadlines ' + storage?.missedDeadlines + (probe.error ?? ''))) return;
   }
+  if (rehearsal) {
+    testedProfile = rehearsalProfile({tools, destination:baseDir, sample:sampler.last(), slots:state.subscriptions,
+      settings:{sources:wantSources, fps, silent, formatHeight, formatFps, software, bitrate, feeds, srtSoftware,
+        receiverCycle:cycle, minutes, reserveBytes:3 * 2 ** 30}});
+    if (priorRun) {
+      let matched = false;
+      try {
+        if (!tools.dirty && statSync(priorRun).size <= 16 * 1024 * 1024)
+          matched = matchesRehearsal(JSON.parse(readFileSync(priorRun, 'utf8')), testedProfile);
+      } catch { /* never print input contents or path */ }
+      if (!check(matched, 'prior successful rehearsal matches this clean build, drive, driver and planned load')) return;
+    }
+  }
   const receivers = await setup();
   if (planTest) {
     const fields = {plannedMinutes:rehearsal ? minutes : Math.floor(seconds / 60) + 2, reserveBytes:3 * 2 ** 30};
@@ -435,6 +453,7 @@ async function main() {
     check(marked.ok && Number.isSafeInteger(marked.elapsedMs) && marked.elapsedMs >= 0,
       'node measured the marker offset');
   }
+  let profileChanged = false;
   const original = state.subscriptions;
   const rosterSize = state.participants.length;
   let confirmed = false;
@@ -468,6 +487,8 @@ async function main() {
       if (receivers) await receivers.observe(seconds - (Date.now() - takeStarted) / 1000);
       await confirmFixture();
     }
+    if (rehearsal && state.storagePlan?.configurationRevision !== plan.configurationRevision)
+      profileChanged = true;
     const line = (state.recording?.streams ?? []).map((s) =>
       `${s.name}: ${s.videoFrames}f ${(s.audioSamples / 48000).toFixed(1)}s-audio lost=${s.videoLost} backlog<=${s.encoderBacklogPeak}${s.warning ? ' WARN ' + s.warning : ''}`).join(' | ');
     console.log(`      t=${Math.min(seconds, t + 5)}s  ${line}`);
@@ -525,7 +546,11 @@ async function main() {
     s.recording.streams.every((x) => x.state === 'finalized' || x.state === 'failed'), 30000, 'every ISO finalized');
 
   const rec = state.recording;
-  if (rehearsal) resources = sampler.report(takeStarted, takeStarted + seconds * 1000, picks.length);
+  if (rehearsal) {
+    resources = sampler.report(takeStarted, takeStarted + seconds * 1000, picks.length);
+    check(!profileChanged && state.storagePlan?.configurationRevision === plan.configurationRevision,
+      'recording profile remained unchanged through stop');
+  }
   if (receivers) await receivers.finish();
   const health = rec.streams;
   encoders = health.map(({slot, encoder, worstMs, cadenceRepeats, cadenceSkipped, videoFrames,

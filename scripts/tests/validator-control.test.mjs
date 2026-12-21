@@ -1,3 +1,4 @@
+import { rehearsalProfile, matchesRehearsal } from '../lib/rehearsal-profile.mjs';
 import { evaluatePairedSlates } from '../lib/paired-slates.mjs';
 import { growth } from '../lib/recording-resources.mjs';
 import { compareSlates, flashDetector, flashPictures } from '../lib/slate-analysis.mjs';
@@ -148,4 +149,37 @@ test('slate comparison requires exact, complete, increasing data and supplied li
     edit(input);
     assert.throws(() => evaluatePairedSlates(input));
   }
+});
+
+test('rehearsal evidence is specific to the destination, build, devices and armed load', () => {
+  const live = {tools:{commit:'revision', build:{node:'abc'}, node:'n', ffmpeg:'ff', ffprobe:'p'},
+    sample:{drivers:['driver1'], logicalProcessors:8}, destination:process.cwd(),
+    slots:[{slot:1, present:true, iso:true, fps:30, resolution:1080, name:'guest-private'}],
+    settings:{sources:1, software:false, feeds:'ndi', bitrate:18, formatHeight:1080, minutes:120}};
+  const profile = rehearsalProfile(live);
+  assert.ok(!JSON.stringify(profile).includes('guest-private'));
+  assert.ok(!JSON.stringify(profile).includes(JSON.stringify(process.cwd())));
+  const report = {schemaVersion:1, passed:true, engine:'fake', rehearsal:true, tools:{dirty:false},
+    profile:{seconds:60}, storage:{fits:true, missedDeadlines:0}, resources:{samples:12},
+    encoders:[{slot:1, encoder:'hardware', videoLost:0, videoDropped:0, audioLostPackets:0}],
+    rehearsalProfile:JSON.parse(JSON.stringify(profile))};
+  assert.ok(matchesRehearsal(report, profile));
+  for (const change of [
+    p => p.tools.commit = 'next', p => p.tools.build.node = 'changed', p => p.sample.drivers.push('driver2'),
+    p => p.destination = 'scripts', p => p.settings.bitrate++, p => p.slots[0].slot++,
+    p => p.slots[0].fps++, p => p.settings.feeds = 'srt', p => p.settings.formatHeight = 720,
+    p => p.settings.minutes--, p => p.settings.software = true,
+  ]) {
+    const next = structuredClone(live);
+    change(next);
+    assert.equal(matchesRehearsal(report, rehearsalProfile(next)), false);
+  }
+  for (const change of [r => r.tools.dirty = true, r => r.passed = false, r => r.profile.seconds = 59,
+    r => r.storage.missedDeadlines++, r => r.encoders[0].videoDropped++, r => r.encoders[0].encoder = 'software']) {
+    const prior = structuredClone(report);
+    change(prior);
+    assert.equal(matchesRehearsal(prior, profile), false);
+  }
+  live.slots[0].iso = false;
+  assert.throws(() => rehearsalProfile(live));
 });

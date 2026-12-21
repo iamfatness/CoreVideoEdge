@@ -88,6 +88,12 @@ jobs:
         run: |
           ./scripts/build-stall-lab.ps1 -Isolated
           node scripts/stall-lab.mjs relay 65 --isolated --sources=2
+      - name: Check late space loss and manual stop at reserve
+        run: |
+          foreach ($case in 'late-space','reserve','reserve-manifest') {
+            node scripts/stall-lab.mjs $case 10 --isolated --sources=2
+            if ($LASTEXITCODE) { throw "Failed storage drill $case" }
+          }
       - name: Verify desktop client close and emergency recovery
         timeout-minutes: 4
         run: |

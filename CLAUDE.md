@@ -25,6 +25,13 @@ file in the same change as any substantive work.
   as queued until journaled. Keep take-report.json private. A hash match alone
   cannot qualify a backup recorder.
 
+- Test late-space, reserve and reserve-manifest only with
+  scripts/stall-lab.mjs and --isolated. They simulate capacity readings
+  without changing a real drive. Keep physical drive tests separate.
+- A prior synthetic rehearsal can be compared with --require-rehearsal
+  followed by its private results.json on a new --rehearsal run. Use
+  the same destination root, binaries, plan and driver on a clean tree.
+
 - Run the validator with --concurrent for independent receivers throughout
   capture and --receiver-cycle for a separate loss and reconnect drill.
   Use --rehearsal --minutes N --seconds 60 or longer to sample resources.

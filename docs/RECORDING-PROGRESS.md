@@ -141,6 +141,14 @@ The first relay implementation deferred teardown but still needed the vendor cal
 - The local Windows build passed 146 native, 204 managed and eight harness tests. The storage control is separate from recording. Set planned minutes and select Test drive for 30 seconds. A synthetic two-source check wrote 170,803,200 bytes in 30.000 s, with a 45.683 ms worst write and flush, zero missed deadlines and no remaining probe folder. That test covered this machine and drive only. Test physical disconnection and reserve behavior separately.
 - Rehearse with node scripts/validate-edge-iso.mjs --out build/qa --rehearsal --minutes 15 --seconds 60 --sources 2 --feeds srt --concurrent. Change the destination, schedule, relay, bitrate, format, source count, silent inputs and encoder policy to the exact test profile. Use --software for a separate software test. The CLI writes a private results.json and resources.jsonl beside generated media. Never attach the raw directory. Invalidate a run on any configuration, driver or binary change. No generated profile authorizes live operation.
 
+### Simulated storage pressure
+
+On the isolated two-source lab, a quick preflight passed but a changed reading at start refused the take in 17 ms. A separate recording reported under ten usable minutes at 555 ms, reached reserve at 5,087 ms and removed the remaining-time estimate on simulated drive loss at 10,126 ms. Both writers continued until a manual stop and decoded without reported loss. With reserve and a failed final manifest, the node reported incomplete and both files decoded. These are injected readings on a writable host. Physical drive, power-loss and real reserve-drain drills remain open.
+
+### Checking a previous rehearsal
+
+With a clean build, add --require-rehearsal followed by a prior private results.json to a new --rehearsal command. Keep the same output root, planned duration, driver, armed slots, settings and binaries. An earlier run must cover at least 60 seconds with successful storage, measurements and the requested encoder paths. The new run still performs every check, including configuration revision through stop. No profile data is applied to the desktop or used to authorize live recording. Twelve harness tests passed, including changed profile, dirty tree, short, dropped-frame and fallback cases.
+
 ## 09 · Concurrent receivers and resource observations
 
 - With two 1080p30 sources, --seconds 30 --concurrent --receiver-cycle disconnected S1 while S2 stayed connected. S1 returned during capture and both stayed connected through stop. Separate SRT and NDI runs observed all 15 slates with 31.9 and 34.9 ms worst skew respectively. Worst camera spreads were 1.3 and 0.9 ms. The receivers were local FFmpeg listeners and NDI probes. Repeat with Pro for qualification.
@@ -156,6 +164,8 @@ The 30-cycle extension also failed, from 3,649,536 to 4,149,248 private bytes (+
 The first isolated heap diagnostic used 30 two-source cycles at 720p30. Every cycle released both writers with 130 controller handles. From first to last idle sample, thread count fell from 12 to 9. Process private bytes rose 3,715,072 to 4,284,416 (+15.3 percent, **fail**). Default heap allocated bytes rose 1,570,926 to 1,594,702 while committed bytes rose 2,125,824 to 2,789,376. This is consistent with retention of free pages. It does not establish stability. Compare with an isolated request to reclaim unused pages after writer drain.
 
 A separate 720p30 lab retest asked Windows to optimize only the node's default heap on the drain worker after stop. Private bytes rose 3,637,248 to 3,801,088 in ten cycles (+4.5 percent) and 3,571,712 to 3,903,488 in a new 30-cycle run (+9.3 percent). The latter ended with 1,611,822 allocated bytes, 2,502,656 committed bytes, nine threads and 130 handles. Both tests passed the original thresholds. The production implementation checks that writers are released first. Retest at 1080p30. No claim of long-run stability.
+
+On the regular c0d5935 node, 30 two-source 1080p30 cycles returned 130 handles on every idle sample. All writers exited and media decoded. Private bytes rose 3,665,920 to 4,059,136 (+10.7 percent, **fail**), with a peak of 4,096,000. Keep the ten percent gate. Reclamation alone has not consistently returned to baseline.
 
 ### Load retests after d6435de
 
