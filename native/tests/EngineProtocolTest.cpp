@@ -26,6 +26,13 @@ TEST(EngineProtocol, FrameBeaconCarriesReceivedSize) {
   EXPECT_EQ(e->height, 1080u);
 }
 
+TEST(EngineProtocol, WaitingRoomIsItsOwnEvent) {
+  const auto e = parseZoomEngineEvent(R"({"cmd":"waiting_room"})");
+  ASSERT_TRUE(e.has_value());
+  EXPECT_EQ(e->kind, ZoomEngineEventKind::WaitingRoom);
+  EXPECT_TRUE(e->ok);  // still joining, not a failure
+}
+
 TEST(EngineProtocol, JoinFailureReasonIsKept) {
   const auto e = parseZoomEngineEvent(R"({"cmd":"error","stage":"join","msg":"join_failed","reason":"account-busy-elsewhere"})");
   ASSERT_TRUE(e.has_value());

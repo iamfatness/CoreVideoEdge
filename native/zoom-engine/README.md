@@ -267,6 +267,14 @@ differ between the apps; only the Comms hooks (delta 7) must match.
    binding generation or the PCM payload. It is not a sender timestamp.
    Never compare it across machines.
 
+### Taken from Pro after the vendoring
+
+- **Waiting room** (Pro `700893234`, #1371). `engine/main.cpp` sends
+  `{"cmd":"waiting_room"}` on `MEETING_STATUS_IN_WAITING_ROOM`;
+  `shared/engine-ipc.h` defines `IPC_EVT_WAITING_ROOM`. Edge's fake adds
+  `COREVIDEO_FAKE_WAITING_ROOM_MS` (the fake holds its command loop for that
+  long, so a `leave` sent meanwhile is handled after admission).
+
 Otherwise the fake engine is unmodified. Edge launches it with
 `COREVIDEO_FAKE_ENGINE_AUTOSUBSCRIBE=0` so it never streams a participant Edge
 did not explicitly subscribe.

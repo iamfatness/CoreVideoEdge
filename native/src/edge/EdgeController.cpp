@@ -319,6 +319,7 @@ std::string EdgeController::cmdJoin(const Json& c) {
 
 std::string EdgeController::cmdLeave() {
   endTransmission();
+  waitingRoom_ = false;
   movingRooms_ = awaitingArrival_ = false;
   if (phase_ == Phase::Idle) return {};
   if (take_.busy()) stopTake("Stopped because the node left the meeting.", StopCause::Leave);
@@ -754,6 +755,7 @@ void EdgeController::pollTake() {
 
 void EdgeController::fail(const std::string& message) {
   endTransmission();
+  waitingRoom_ = false;
   movingRooms_ = awaitingArrival_ = false;
   core::nativeLogf("[edge] failed: %s\n", message.c_str());
   lastError_ = message;
@@ -979,6 +981,7 @@ std::string EdgeController::cmdRecordFormat(const Json& c) {
 void EdgeController::handleNotice(const EngineNotice& notice) {
   if (notice.generation != engine_.generation()) return;  // a retired engine
   if (notice.kind == EngineNotice::Kind::Exited) {
+    waitingRoom_ = false;
     movingRooms_ = awaitingArrival_ = false;
     if (phase_ == Phase::Leaving) {
       phase_ = Phase::Idle;
@@ -1024,7 +1027,17 @@ void EdgeController::handleNotice(const EngineNotice& notice) {
            (e.sdkCode ? " (code " + std::to_string(*e.sdkCode) + ")" : std::string()) +
            ". Sign in with Zoom again, or check COREVIDEO_ZOOM_SDK_JWT.");
       break;
+    case K::WaitingRoom:
+      // Zoom is still working on the join: the host has to admit this node.
+      // The join timeout stops here; Leave cancels (Pro #1371).
+      if (phase_ == Phase::Joining && !waitingRoom_) {
+        waitingRoom_ = true;
+        core::nativeLogf("[meeting] in the waiting room; waiting for the host to admit this node\n");
+        markDirty();
+      }
+      break;
     case K::Joined:
+      waitingRoom_ = false;
       if (movingRooms_) core::nativeLogf("[meeting] arrived after a room move; re-arming\n");
       movingRooms_ = awaitingArrival_ = false;
       phase_ = Phase::InMeeting;
@@ -1051,6 +1064,7 @@ void EdgeController::handleNotice(const EngineNotice& notice) {
         break;
       }
       movingRooms_ = awaitingArrival_ = false;
+      waitingRoom_ = false;
       endTransmission();
       if (take_.busy()) stopTake("Stopped because the meeting ended or this node was removed.");
       // A failed join is followed by `left`; keep the engine's specific reason
@@ -1251,7 +1265,7 @@ void EdgeController::tick() {
   const auto now = Clock::now();
   if (phase_ == Phase::Authenticating && now - phaseSince_ > kAuthTimeout) {
     fail("Timed out waiting for Zoom Meeting SDK authentication.");
-  } else if (phase_ == Phase::Joining && now - phaseSince_ > kJoinTimeout) {
+  } else if (phase_ == Phase::Joining && !waitingRoom_ && now - phaseSince_ > kJoinTimeout) {
     fail("Timed out waiting for the Zoom meeting join result.");
   } else if (movingRooms_ && !awaitingArrival_ && now - movingSince_ > std::chrono::seconds(30)) {
     // The SDK announced a move / reconnect that never disconnected us: done.
@@ -1376,6 +1390,7 @@ Json EdgeController::buildState() const {
     state.emplace("feeds", Json(std::move(feeds)));
   }
   if (movingRooms_) state.emplace("movingRooms", true);
+  if (waitingRoom_ && phase_ == Phase::Joining) state.emplace("waitingRoom", true);
   if (comms_) state.emplace("comms", *comms_);
   state.emplace("recordFormat", Json(Json::Object{{"width", static_cast<double>(recordHeight_ * 16 / 9)},
                                                   {"height", static_cast<double>(recordHeight_)}}));

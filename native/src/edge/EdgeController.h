@@ -171,6 +171,7 @@ class EdgeController {
   std::optional<bool> rawMediaActive_;
   std::string rawMediaReason_;
   bool engineOn_ = true;          // operator's Engine On: raw media requested while in a meeting
+  bool waitingRoom_ = false;      // Zoom holds the join in the waiting room: no join timeout (Pro #1371)
   bool movingRooms_ = false;      // SDK reported a breakout move / reconnect; `left` is not the end
   bool awaitingArrival_ = false;  // left for a move, not yet joined the new room (90 s limit)
   std::chrono::steady_clock::time_point movingSince_{};

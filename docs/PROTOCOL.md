@@ -155,6 +155,9 @@ estimated or defaulted for display.
 
 - `engineOn` (bool): the operator's Engine On choice. `rawMedia.active` is what
   the engine reports; the two differ while the host has not granted yet.
+- `waitingRoom: true` while `phase` is `joining` and Zoom holds this node in
+  the meeting's waiting room. The 90 s join timeout does not apply while the
+  host has not admitted the node; `leave` cancels the join.
 - `movingRooms: true` while Zoom is moving this node between breakout rooms (or
   reconnecting). The take continues with held frames and silence. Confirm the
   returning guests individually on Routing after checking the new roster.

@@ -5,6 +5,10 @@ file in the same change as any substantive work.
 
 ## Scope
 
+- A waiting-room join (engine `waiting_room`, Pro #1371) has no join timeout
+  and shows `waitingRoom`; Leave cancels. Rehearse with the fake engine and
+  `COREVIDEO_FAKE_WAITING_ROOM_MS` longer than 90 s.
+
 - SRT feeds are BT.709 limited range and labelled (`SrtFeedArgs.h`, Pro
   #1452): Pro's SRT input reads the label and falls back to BT.601 without
   one (75 % green decoded 15,223,5 unlabelled; 0,190,0 labelled). The pacer
