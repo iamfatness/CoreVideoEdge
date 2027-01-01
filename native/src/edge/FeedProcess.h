@@ -143,7 +143,7 @@ struct Process {
     }
     for (auto key : {
 #ifdef EDGE_STALL_LAB
-          L"EDGE_LAB_LONG", L"EDGE_LAB_STALL",
+          L"EDGE_LAB_LONG", L"EDGE_LAB_STALL", L"EDGE_LAB_STALL_MS",
 #endif
           L"LOCALAPPDATA", L"NDI_RUNTIME_DIR", L"ProgramData", L"ProgramFiles", L"SystemRoot", L"TEMP", L"TMP"}) {
       if (auto value = _wgetenv(key)) {

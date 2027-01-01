@@ -5,6 +5,11 @@ file in the same change as any substantive work.
 
 ## Scope
 
+- Each ISO worker reads rings and writes Media Foundation on separate
+  threads through `IsoWriteQueue.h` (one second of pictures, Pro #1702).
+  Only the writer thread reports progress. Rerun `stall-lab.mjs video ride`
+  and `audio ride` plus `video 65 --continue` after changing either thread.
+
 - A waiting-room join (engine `waiting_room`, Pro #1371) has no join timeout
   and shows `waitingRoom`; Leave cancels. Rehearse with the fake engine and
   `COREVIDEO_FAKE_WAITING_ROOM_MS` longer than 90 s.

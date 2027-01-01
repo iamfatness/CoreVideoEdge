@@ -21,6 +21,11 @@ foreach ($stage in 'open','video','audio','finalize','sink') {
   node scripts/stall-lab.mjs $stage 65 --isolated
   if ($LASTEXITCODE) { throw "Incomplete measurement for $stage" }
 }
+# 800 ms write stall the ISO write queue must absorb with no loss
+foreach ($stage in 'video','audio') {
+  node scripts/stall-lab.mjs $stage ride --isolated --sources=3
+  if ($LASTEXITCODE) { throw "Write queue lost media at $stage" }
+}
 ```
 
 The normal build excludes fault code. The separate executable requires `--fake`, rejects `--engine` and runs under an external timer. Each run has a private directory under `build/{stall-lab,isolated-lab}/runs`. Read `trace.json` for monotonic command intervals, state frame counts, per-process private memory samples, worker events, ring loss, decoder status and endpoint durations. A completed measurement can demonstrate a failed gate. Memory samples cover the node, with isolated writer peaks reported separately. Exclude the synthetic generator, decoder and monitoring process from this comparison. Keep these files local.

@@ -182,6 +182,7 @@ add_executable(corevideo-edge-tests
   tests/MediaToolsTest.cpp
   tests/EngineProtocolTest.cpp
   tests/IsoMp4WriterTest.cpp
+  tests/IsoWriteQueueTest.cpp
   tests/EdgeConfigTest.cpp
   tests/FastConformTest.cpp
   tests/PreviewPublisherTest.cpp

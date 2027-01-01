@@ -94,7 +94,7 @@ bool hasPair(const std::vector<std::wstring>& a, const wchar_t* flag, const wcha
 
 TEST(SrtFeedArgs, PictureIsBt709LimitedAndLabelled) {
   for (const bool nvenc : {true, false}) {
-    const auto a = srtFeedArguments(nvenc, 30, L"\\.\pipe\a", L"srt://pro:10000");
+    const auto a = srtFeedArguments(nvenc, 30, L"audio-pipe", L"srt://pro:10000");
     std::wstring vf;
     for (size_t i = 0; i + 1 < a.size(); ++i)
       if (a[i] == L"-vf") vf = a[i + 1];

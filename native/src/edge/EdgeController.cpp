@@ -1539,6 +1539,8 @@ Json EdgeController::buildState() const {
         {"videoDropped", static_cast<double>(h.videoDropped)},
         {"heldRepeats", static_cast<double>(h.heldRepeats)},
         {"encoderBacklogPeak", static_cast<double>(h.encoderBacklogPeak)},
+        {"writeQueueDepth", static_cast<double>(h.writeQueueDepth)},
+        {"writeQueuePeak", static_cast<double>(h.writeQueuePeak)},
         {"cadenceRepeats", static_cast<double>(h.cadenceRepeats)},
         {"cadenceSkipped", static_cast<double>(h.cadenceSkipped)},
         {"audioSamples", static_cast<double>(h.audioSamples)},
