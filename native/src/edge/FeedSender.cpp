@@ -323,6 +323,7 @@ struct FeedSender::Worker {
       const bool connected = sink->connected();
       const auto encoder = sink->encoder();
       const auto discarded = sink->audioDiscarded();
+      const auto droppedSlots = sink->videoSlotsDropped();
       {
         std::lock_guard<std::mutex> lock(healthMutex);
         health.framesSent = sent;
@@ -334,6 +335,7 @@ struct FeedSender::Worker {
         health.connected = connected;
         health.encoder = encoder;
         health.audioDiscarded = discarded;
+        health.videoSlotsDropped = droppedSlots;
         relay::publish(*channel, health);
       }
       if (!did) std::this_thread::sleep_for(std::chrono::milliseconds(2));

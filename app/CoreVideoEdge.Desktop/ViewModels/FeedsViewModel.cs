@@ -81,8 +81,10 @@ public sealed class FeedsViewModel : ObservableObject
             var failed = f.Slots.Count(s => s.State == "failed");
             var cpu = f.Slots.Count(s => s.Encoder == "libx264");
             var lost = f.Slots.Sum(s => s.DiscardedAudioFrames ?? 0);
+            var skipped = f.Slots.Sum(s => s.DroppedVideoSlots ?? 0);
             return $"{kind} · {sending} of {f.Slots.Count} sending" + (failed > 0 ? $", {failed} failed" : "")
-                + (cpu > 0 ? $", {cpu} on CPU" : "") + (lost > 0 ? $", {lost} audio frames discarded" : "");
+                + (cpu > 0 ? $", {cpu} on CPU" : "") + (lost > 0 ? $", {lost} audio frames discarded" : "")
+                + (skipped > 0 ? $", {skipped} video frames skipped" : "");
         }
     }
     public Tone SummaryTone
@@ -93,6 +95,7 @@ public sealed class FeedsViewModel : ObservableObject
             if (f is null || f.Mode == "off" || f.Slots.Count == 0) return Tone.Neutral;
             if (f.Slots.Any(s => s.State == "failed")) return Tone.Error;
             return f.Slots.All(s => s.State == "sending" && s.Connected != false && !(s.DiscardedAudioFrames > 0) &&
+                !(s.DroppedVideoSlots > 0) &&
                 (s.Encoder != "libx264" || f.SrtSoftware == true)) ? Tone.Live : Tone.Warn;
         }
     }

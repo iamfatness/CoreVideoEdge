@@ -42,6 +42,7 @@ struct FeedHealth {
   bool connected = false;      // SRT: reached Pro's listener
   std::string encoder;
   std::uint64_t audioDiscarded = 0; // stereo sample frames lost to a full relay queue
+  std::uint64_t videoSlotsDropped = 0; // SRT picture slots skipped after a pacer stall beyond its bound
   std::string error;
 };
 

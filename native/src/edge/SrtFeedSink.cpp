@@ -2,6 +2,7 @@
 
 #include "core/BoundedAsyncLog.h"
 #include "edge/FastConform.h"
+#include "edge/SrtFeedArgs.h"
 
 #include <atomic>
 #include <chrono>
@@ -120,6 +121,7 @@ class SrtSink final : public FeedSink {
   }
   bool connected() override { return connected_.load(); }
   std::uint64_t audioDiscarded() const override { return discarded_.load(); }
+  std::uint64_t videoSlotsDropped() const override { return droppedSlots_.load(); }
   std::string encoder() const override {
     if (!connected_) return {};
     return usingNvenc_ ? "nvenc" : "libx264";
@@ -127,31 +129,7 @@ class SrtSink final : public FeedSink {
 
  private:
   std::vector<std::wstring> argv(bool nvenc, const std::wstring& audioPipe) const {
-    std::vector<std::wstring> a = {L"-hide_banner", L"-nostats", L"-loglevel", L"info",
-                                   L"-fflags", L"nobuffer",
-                                   L"-f", L"rawvideo", L"-pix_fmt", L"nv12", L"-s", L"1920x1080",
-                                   L"-framerate", std::to_wstring(fps_),
-                                   L"-i", L"pipe:0",
-                                   L"-f", L"f32le", L"-ar", L"48000", L"-ac", L"2", L"-i", audioPipe,
-                                   L"-map", L"0:v", L"-map", L"1:a",
-                                   // Zoom delivers full range; broadcast receivers expect studio range.
-                                   L"-vf", L"scale=in_range=full:out_range=tv,format=yuv420p"};
-    if (nvenc) {
-      for (const auto* s : {L"-c:v", L"h264_nvenc", L"-preset", L"p1", L"-tune", L"ll", L"-zerolatency", L"1",
-                            L"-rc", L"cbr", L"-b:v", L"8M", L"-maxrate", L"8M", L"-bufsize", L"1M"})
-        a.emplace_back(s);
-    } else {
-      for (const auto* s : {L"-c:v", L"libx264", L"-preset", L"ultrafast", L"-tune", L"zerolatency",
-                            L"-b:v", L"8M", L"-maxrate", L"8M", L"-bufsize", L"1M"})
-        a.emplace_back(s);
-    }
-    a.push_back(L"-g");
-    a.push_back(std::to_wstring(fps_));  // a keyframe each second
-    for (const auto* s : {L"-bf", L"0", L"-c:a", L"aac", L"-b:a", L"192k",
-                          L"-ar", L"48000", L"-f", L"mpegts"})
-      a.emplace_back(s);
-    a.push_back(widen(srtUrl(settings_, slot_, false)));
-    return a;
+    return srtFeedArguments(nvenc, fps_, audioPipe, widen(srtUrl(settings_, slot_, false)));
   }
 
   static std::wstring quote(const std::wstring& s) {
@@ -362,7 +340,16 @@ class SrtSink final : public FeedSink {
       }
       next += std::chrono::microseconds(1'000'000 / fps_);
       std::this_thread::sleep_until(next);
-      if (std::chrono::steady_clock::now() - next > std::chrono::seconds(1)) next = std::chrono::steady_clock::now();
+      // A late wake writes the missed slots back to back (repeats of the
+      // latest picture) so the video timeline keeps pace with the audio.
+      const auto now = std::chrono::steady_clock::now();
+      const auto step = srtPacerStep(std::chrono::duration_cast<std::chrono::microseconds>(now - next).count(), fps_);
+      if (step.resync) {
+        droppedSlots_ += step.droppedSlots;
+        core::nativeLogf("[feeds] srt slot %d: pacer stalled, %llu video slots skipped\n", slot_,
+                         static_cast<unsigned long long>(step.droppedSlots));
+        next = now;
+      }
     }
     alive = false;
     CloseHandle(videoWrite);
@@ -399,6 +386,7 @@ class SrtSink final : public FeedSink {
   std::atomic<std::uint64_t> writeProgress_{0};
   std::atomic<bool> usingNvenc_{false};
   std::atomic<std::uint64_t> discarded_{0};
+  std::atomic<std::uint64_t> droppedSlots_{0};
   std::thread supervisor_;
   std::mutex processMutex_;
   HANDLE process_ = nullptr;

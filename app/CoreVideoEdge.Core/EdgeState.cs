@@ -74,7 +74,8 @@ public sealed record EdgeFeedSlot(
     bool? Connected,        // SRT: Pro's listener reached
     string? Error,
     string? Encoder = null,
-    long? DiscardedAudioFrames = null);
+    long? DiscardedAudioFrames = null,
+    long? DroppedVideoSlots = null);     // SRT: picture slots skipped after a pacer stall
 
 public sealed record EdgeFeeds(
     string Mode,            // off | ndi | srt
@@ -291,7 +292,7 @@ public sealed record EdgeState
                 ? fs.EnumerateArray().Select(x => new EdgeFeedSlot(
                     (int)L(x, "slot"), S(x, "target"), S(x, "state"), L(x, "framesSent"), L(x, "framesSkipped"),
                     DN(x, "audioSeconds"), (int?)LN(x, "receivers"), BN(x, "connected"), SN(x, "error"),
-                    SN(x, "encoder"), LN(x, "discardedAudioFrames"))).ToList()
+                    SN(x, "encoder"), LN(x, "discardedAudioFrames"), LN(x, "droppedVideoSlots"))).ToList()
                 : new List<EdgeFeedSlot>();
             feeds = new EdgeFeeds(S(fd, "mode", "off"), SN(fd, "srtHost"), (int?)LN(fd, "srtBasePort"),
                 (int?)LN(fd, "srtLatencyMs"), BN(fd, "srtEncrypted"), slots, BN(fd, "srtSoftware"));
