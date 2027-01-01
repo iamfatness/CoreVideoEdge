@@ -104,9 +104,16 @@ estimated or defaulted for display.
 - `videoLost` counts ISO arrivals the engine's 4-frame ring overwrote before
   Edge read them. Zero is the expectation; anything else is a defect.
 - `videoDropped` counts frames the writer refused because the encoder already
-  held more than 60 unwritten samples (a hard memory bound). Zero is the
-  expectation; anything else also shows as the stream's `warning`.
+  held more than 60 unwritten samples, or because the write queue was full
+  (hard memory bounds). Zero is the expectation; anything else also shows as
+  the stream's `warning`.
   `encoderBacklogPeak` is the most samples the encoder ever held unwritten.
+- The ring reader hands each ISO's media to its writer through a queue of
+  `writeQueueDepth` pictures (one second plus one at the capture rate), so a
+  Media Foundation write stall of up to a second loses nothing.
+  `writeQueuePeak` is the most pictures ever waiting. Audio over four seconds
+  behind is written as silence of the same length and counted in
+  `audioLostPackets`.
 - `heldRepeats` counts re-queues of the last frame while a camera was off or
   stalled (once a second, so the video track keeps advancing). They are not
   frames and are not in `videoFrames`.

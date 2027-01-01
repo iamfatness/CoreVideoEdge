@@ -7,8 +7,11 @@ import { Control, runTool } from './lib/validator-control.mjs';
 
 const [point, seconds = '10'] = process.argv.slice(2);
 if (!['open', 'video', 'audio', 'finalize', 'disk', 'journal', 'journal-queue', 'pipe', 'sink', 'hardware', 'baseline', 'relay', 'reserve', 'reserve-manifest', 'late-space'].includes(point)
-    || !['10', '65'].includes(seconds)) throw Error('Expected stall stage and 10 or 65 seconds');
+    || !['10', '65', 'ride'].includes(seconds)) throw Error('Expected stall stage and 10, 65 or ride');
+// ride: an 800 ms write stall the ISO write queue must absorb with no loss (Pro #1702).
+const ride = seconds === 'ride';
 const isolated = process.argv.includes('--isolated');
+if (ride && (!isolated || !['video', 'audio'].includes(point))) throw Error('Use ride with the isolated video or audio stall');
 const cancel = process.argv.includes('--cancel-open');
 const manifestFailure = point === 'reserve-manifest';
 const delayedJournal = point === 'journal' || point === 'journal-queue';
@@ -37,9 +40,11 @@ const env = { ...process.env, LOCALAPPDATA: join(dir, 'profile'), COREVIDEO_FAKE
   COREVIDEO_FAKE_ENGINE_FPS: '30', COREVIDEO_FAKE_CLAP_MS: '2000', EDGE_LAB_STALL: point };
 if (seconds === '65') env.EDGE_LAB_LONG = '1';
 else delete env.EDGE_LAB_LONG;
+if (ride) env.EDGE_LAB_STALL_MS = '800';
+else delete env.EDGE_LAB_STALL_MS;
 const start = performance.now();
 const ms = () => Math.round(performance.now() - start);
-const trace = { isolated, cancel, eof, count, continueCapture, progress: [], phases: [], point, seconds: Number(seconds), events: [], commands: [], samples: [], privateBytes: [], files: [] };
+const trace = { isolated, cancel, eof, count, continueCapture, progress: [], phases: [], point, seconds: ride ? 0.8 : Number(seconds), events: [], commands: [], samples: [], privateBytes: [], files: [] };
 const save = () => writeFileSync(join(dir, 'trace.json'), JSON.stringify(trace, null, 2));
 const child = spawn(exe, ['--fake', '--config', config], { windowsHide: true, env });
 const closed = new Promise(res => child.once('close', res));
@@ -47,7 +52,7 @@ const watchdog = setTimeout(() => {
   trace.timeout = true;
   child.kill();
   save();
-}, (Number(seconds) + 40) * 1000);
+}, ((ride ? 1 : Number(seconds)) + 40) * 1000);
 let state;
 const control = new Control(child, s => {
   state = s;

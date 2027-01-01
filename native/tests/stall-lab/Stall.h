@@ -22,9 +22,11 @@ inline void block(const char* point, int slot) {
   static std::atomic<bool> triggered{false};
   if (triggered.exchange(true)) return;
   if (injected) *injected = 1;
-  const int seconds = std::getenv("EDGE_LAB_LONG") ? 65 : 10;
-  corevideo::core::nativeLogf("[lab] begin %s %d\n", point, seconds);
-  std::this_thread::sleep_for(std::chrono::seconds(seconds));
+  // EDGE_LAB_STALL_MS: a short write stall the ISO write queue must ride through.
+  const char* shortMs = std::getenv("EDGE_LAB_STALL_MS");
+  const int ms = shortMs ? std::atoi(shortMs) : (std::getenv("EDGE_LAB_LONG") ? 65 : 10) * 1000;
+  corevideo::core::nativeLogf("[lab] begin %s %d\n", point, ms / 1000);
+  std::this_thread::sleep_for(std::chrono::milliseconds(ms));
   corevideo::core::nativeLogf("[lab] end %s\n", point);
 }
 

@@ -16,7 +16,7 @@
 namespace corevideo::edge {
 namespace {
 
-constexpr uint32_t kVersion = 3;
+constexpr uint32_t kVersion = 4;
 constexpr auto kLimit = 300'000'000LL;  // 30 seconds in 100 ns ticks
 
 // Fixed-width protocol between binaries in the same x64 build. No pointers,
@@ -26,7 +26,7 @@ constexpr auto kLimit = 300'000'000LL;  // 30 seconds in 100 ns ticks
   X(silenceSamples) X(audioLostPackets) X(lastWidth) X(lastHeight) X(msSinceVideo) \
   X(msSinceAudio) X(bytes) X(worstDrain100ns) X(worstGap100ns) \
   X(worstRead100ns) X(worstConform100ns) X(worstVideoWrite100ns) X(worstAudioWrite100ns) \
-  X(finalize100ns) X(probeFailed) X(msSinceGrowth)
+  X(finalize100ns) X(probeFailed) X(msSinceGrowth) X(writeQueueDepth) X(writeQueuePeak)
 struct Snapshot {
 #define LAB_FIELD(f) decltype(IsoSourceHealth::f) f{};
   ISO_METRICS(LAB_FIELD)
@@ -98,7 +98,7 @@ std::vector<wchar_t> environment() {
   std::vector<wchar_t> block;
   for (auto name : {
 #ifdef EDGE_STALL_LAB
-      L"EDGE_LAB_LONG", L"EDGE_LAB_STALL",
+      L"EDGE_LAB_LONG", L"EDGE_LAB_STALL", L"EDGE_LAB_STALL_MS",
 #endif
       L"LOCALAPPDATA", L"SystemRoot", L"TEMP", L"TMP"}) {
     if (const auto value = _wgetenv(name)) {

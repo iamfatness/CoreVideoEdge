@@ -97,6 +97,10 @@ Run `node scripts/stall-lab.mjs video 65 --isolated --continue --sources=8` to k
 
 The hosted [Windows job](https://github.com/iamfatness/CoreVideoEdge/actions/runs/50846700743) and [three CodeQL languages](https://github.com/iamfatness/CoreVideoEdge/actions/runs/50846688262) passed on 86e4252. At two and eight slots the isolated lab passed blocked audio, open, finalize, downstream write, ten-second disk and unread stdout checks. Both source counts refused a stale ID and answered duplicate starts and stops without starting during cancellation.
 
+### Write queue (Pro #1702), 1 January 2027
+
+Each ISO worker now reads its rings on one thread and writes Media Foundation on another, through a queue of one second plus one picture at the capture rate (`IsoWriteQueue.h`). Before, a `WriteSample` block longer than the engine's 4-frame ring lost frames. `node scripts/stall-lab.mjs video ride --isolated --sources=3` (and `audio ride`) blocks S2's writer for 800 ms. On the previous recorder both stalls lost 20 S2 frames with an 802 ms worst drain. With the queue both lost and dropped nothing, worst drain 2.2 ms, all three files decoded at the same length (3.51-3.53 s). The stalled worker's peak private memory rose from 134 MB to 191 MB. `video 65 --isolated --continue --sources=3` still failed S2 at the 30 s watchdog while S1 and S3 reached 34.8 s; S2 reported 870 dropped pictures and 2,606 lost audio packets (queue full, then written as silence). Synthetic 720p30 smoke, room move and eight 1080p30 sources passed. The ride drill is fake-only; it does not reproduce a real 8-ISO encoder stall.
+
 ### Relay isolation
 
 The first relay implementation deferred teardown but still needed the vendor call to return before node exit. Use a separate Windows job per routed sender with a credential-limited environment, a fixed status channel and independent progress deadline. Failed termination quarantines the slot until restart. The isolated writer and relay now share the handle and job launch code. Recheck startup, forced exit, receiver failure, healthy media and resource use. The lab uses a simulated sink and cannot establish actual network behavior.
