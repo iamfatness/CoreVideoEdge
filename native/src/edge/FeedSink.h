@@ -19,6 +19,8 @@ class FeedSink {
   virtual std::string problem() { return {}; } // non-empty: failing, and why (operator-readable)
   virtual std::string encoder() const { return {}; }
   virtual std::uint64_t audioDiscarded() const { return 0; }
+  // SRT: picture slots the pacer skipped after a stall beyond its catch-up bound.
+  virtual std::uint64_t videoSlotsDropped() const { return 0; }
   virtual bool connected() { return false; }   // SRT: the caller reached Pro's listener
   virtual void setGuest(const std::string&, std::uint32_t) {}
 };

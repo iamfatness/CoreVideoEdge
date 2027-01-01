@@ -17,12 +17,12 @@ namespace corevideo::edge::relay {
 // the other to publish a snapshot or request a stop.
 struct Snapshot {
   char state[24]{}, error[512]{}, encoder[24]{};
-  std::uint64_t framesSent{}, framesSkipped{}, audioSeconds{}, audioDiscarded{};
+  std::uint64_t framesSent{}, framesSkipped{}, audioSeconds{}, audioDiscarded{}, videoSlotsDropped{};
   int receivers = -1;
   bool connected{};
 };
 
-inline constexpr std::uint32_t kVersion = 1;
+inline constexpr std::uint32_t kVersion = 2;
 struct Channel {
   std::uint32_t version = kVersion, size = sizeof(Channel);
   std::uint32_t participantId{};
@@ -67,6 +67,7 @@ inline void publish(Channel& channel, const FeedHealth& health) {
   snapshot.framesSkipped = health.framesSkipped;
   snapshot.audioSeconds = health.audioSeconds;
   snapshot.audioDiscarded = health.audioDiscarded;
+  snapshot.videoSlotsDropped = health.videoSlotsDropped;
   snapshot.receivers = health.receivers;
   snapshot.connected = health.connected;
   channel.busy.clear();
@@ -84,6 +85,7 @@ inline void read(Channel& channel, FeedHealth& health) {
   health.framesSkipped = snapshot.framesSkipped;
   health.audioSeconds = snapshot.audioSeconds;
   health.audioDiscarded = snapshot.audioDiscarded;
+  health.videoSlotsDropped = snapshot.videoSlotsDropped;
   health.receivers = snapshot.receivers;
   health.connected = snapshot.connected;
 }

@@ -5,6 +5,12 @@ file in the same change as any substantive work.
 
 ## Scope
 
+- SRT feeds are BT.709 limited range and labelled (`SrtFeedArgs.h`, Pro
+  #1452): Pro's SRT input reads the label and falls back to BT.601 without
+  one (75 % green decoded 15,223,5 unlabelled; 0,190,0 labelled). The pacer
+  repeats the latest picture through a stall of up to 2 s and counts longer
+  skips as `droppedVideoSlots`. Pin argument changes in FeedTargetsTest.
+
 - Tie a recovery result to the accepted job, operation and selected catalog
   entry. A refreshed catalog can reuse a take ID. Show original and copy
   tracks separately and keep loss unknown after an interruption.

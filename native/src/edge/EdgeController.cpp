@@ -1366,6 +1366,7 @@ Json EdgeController::buildState() const {
       if (feeds_.mode() == FeedMode::Srt) {
         row.emplace("connected", h.connected);
         row.emplace("discardedAudioFrames", static_cast<double>(h.audioDiscarded));
+        row.emplace("droppedVideoSlots", static_cast<double>(h.videoSlotsDropped));
         if (h.connected && !h.encoder.empty()) row.emplace("encoder", h.encoder);
       }
       if (!h.error.empty()) row.emplace("error", h.error);

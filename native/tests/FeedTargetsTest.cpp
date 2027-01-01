@@ -81,3 +81,60 @@ TEST(FeedTargets, ExplicitFfmpegFolderCannotFallBackToAnotherTool) {
   EXPECT_TRUE(refusedMissing);
 }
 #endif
+
+#include "edge/SrtFeedArgs.h"
+
+namespace {
+bool hasPair(const std::vector<std::wstring>& a, const wchar_t* flag, const wchar_t* value) {
+  for (size_t i = 0; i + 1 < a.size(); ++i)
+    if (a[i] == flag && a[i + 1] == value) return true;
+  return false;
+}
+}  // namespace
+
+TEST(SrtFeedArgs, PictureIsBt709LimitedAndLabelled) {
+  for (const bool nvenc : {true, false}) {
+    const auto a = srtFeedArguments(nvenc, 30, L"\\.\pipe\a", L"srt://pro:10000");
+    std::wstring vf;
+    for (size_t i = 0; i + 1 < a.size(); ++i)
+      if (a[i] == L"-vf") vf = a[i + 1];
+    // Pinned matrix both sides (swscale defaults to BT.601), studio range out,
+    // and the frames labelled before the encoder sees them (Pro #1452).
+    EXPECT_TRUE(vf.find(L"in_color_matrix=bt709") != std::wstring::npos);
+    EXPECT_TRUE(vf.find(L"out_color_matrix=bt709") != std::wstring::npos);
+    EXPECT_TRUE(vf.find(L"in_range=full") != std::wstring::npos);
+    EXPECT_TRUE(vf.find(L"out_range=tv") != std::wstring::npos);
+    EXPECT_TRUE(vf.find(L"setparams=range=tv:colorspace=bt709:color_primaries=bt709:color_trc=bt709") !=
+                std::wstring::npos);
+    EXPECT_TRUE(hasPair(a, L"-colorspace", L"bt709"));
+    EXPECT_TRUE(hasPair(a, L"-color_primaries", L"bt709"));
+    EXPECT_TRUE(hasPair(a, L"-color_trc", L"bt709"));
+    EXPECT_TRUE(hasPair(a, L"-color_range", L"tv"));
+    EXPECT_TRUE(hasPair(a, L"-c:v", nvenc ? L"h264_nvenc" : L"libx264"));
+    EXPECT_TRUE(hasPair(a, L"-bf", L"0"));
+    EXPECT_EQ(a.back(), std::wstring(L"srt://pro:10000"));
+  }
+}
+
+TEST(SrtFeedArgs, RateIsThirtyOrSixtyWithAKeyframeEachSecond) {
+  const auto sixty = srtFeedArguments(true, 60, L"p", L"u");
+  EXPECT_TRUE(hasPair(sixty, L"-framerate", L"60"));
+  EXPECT_TRUE(hasPair(sixty, L"-g", L"60"));
+  const auto other = srtFeedArguments(true, 25, L"p", L"u");
+  EXPECT_TRUE(hasPair(other, L"-framerate", L"30"));
+  EXPECT_TRUE(hasPair(other, L"-g", L"30"));
+}
+
+TEST(SrtFeedArgs, PacerCatchesUpTwoSecondsAndCountsLongerStalls) {
+  // Within the bound: no resync, the missed slots are written as repeats.
+  EXPECT_FALSE(srtPacerStep(0, 30).resync);
+  EXPECT_FALSE(srtPacerStep(1'500'000, 30).resync);  // the old 1 s reset skipped these
+  EXPECT_FALSE(srtPacerStep(kSrtCatchUpBoundUs, 60).resync);
+  // Beyond it: resync and count every slot that will never be written.
+  const auto thirty = srtPacerStep(3'000'000, 30);
+  EXPECT_TRUE(thirty.resync);
+  EXPECT_EQ(thirty.droppedSlots, 90u);
+  const auto sixty = srtPacerStep(2'500'000, 60);
+  EXPECT_TRUE(sixty.resync);
+  EXPECT_EQ(sixty.droppedSlots, 150u);
+}

@@ -774,6 +774,23 @@ public sealed class ViewModelCommandTests
     }
 
     [Fact]
+    public void SrtSkippedVideoSlotsWarnInTheSummary()
+    {
+        const string json = """
+            {"feeds":{"mode":"srt","srtHost":"pro.local","srtSoftware":false,"slots":[
+              {"slot":1,"state":"sending","connected":true,"encoder":"nvenc","discardedAudioFrames":0,"droppedVideoSlots":90},
+              {"slot":2,"state":"sending","connected":true,"encoder":"nvenc","discardedAudioFrames":0,"droppedVideoSlots":0}]}}
+            """;
+        var (vm, _, _) = Make(json);
+        var feeds = vm.Routing.Feeds;
+        Assert.Contains("90 video frames skipped", feeds.Summary);
+        Assert.Equal(Tone.Warn, feeds.SummaryTone);
+        vm.Apply(EdgeState.Parse(json.Replace("\"droppedVideoSlots\":90", "\"droppedVideoSlots\":0")));
+        Assert.DoesNotContain("skipped", feeds.Summary);
+        Assert.Equal(Tone.Live, feeds.SummaryTone);
+    }
+
+    [Fact]
     public async Task SrtPassphraseIsWriteOnly()
     {
         var (vm, node, _) = Make(InMeeting);

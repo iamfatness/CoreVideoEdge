@@ -189,7 +189,10 @@ A stopping slot cannot start a replacement until its old sender exits. An SRT
 slot reports `encoder` (nvenc or libx264) only after connection and
 `discardedAudioFrames` counts stereo sample frames evicted from the bounded
 audio queue or cleared before reconnecting to avoid sending old audio
-alongside a new picture. These counters describe the sender. Verify actual receivers separately.
+alongside a new picture. `droppedVideoSlots` counts picture slots the pacer
+skipped after a stall longer than 2 s; shorter stalls are caught up with
+repeats of the latest picture so the video keeps pace with the audio.
+SRT video is BT.709 limited range and labelled as such. These counters describe the sender. Verify actual receivers separately.
 
 Nodes publishing `srtSoftware` accept it as a boolean on set-feeds. True uses
 libx264 to reserve hardware sessions for ISO recording. False (default) tries
