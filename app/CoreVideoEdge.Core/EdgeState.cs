@@ -167,6 +167,7 @@ public sealed record EdgeState
     public string? RawMediaReason { get; init; }
     public bool? EngineOn { get; init; }                 // v2: the operator's Engine On choice
     public bool MovingRooms { get; init; }               // v2
+    public bool WaitingRoom { get; init; }               // joining: the host has not admitted this node yet
     public EdgeRecordFormat? RecordFormat { get; init; } // v2
     public string? PreviewDir { get; init; }             // v2
     public EdgeFeeds? Feeds { get; init; }               // absent from nodes without feeds
@@ -375,6 +376,7 @@ public sealed record EdgeState
             RawMediaReason = rawReason,
             EngineOn = BN(root, "engineOn"),
             MovingRooms = B(root, "movingRooms"),
+            WaitingRoom = B(root, "waitingRoom"),
             RecordFormat = format,
             PreviewDir = SN(root, "previewDir"),
             Feeds = feeds,

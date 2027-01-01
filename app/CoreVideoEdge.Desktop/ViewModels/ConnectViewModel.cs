@@ -194,11 +194,13 @@ public sealed class ConnectViewModel : ObservableObject
     public bool CanJoin => JoinStepEnabled && S?.CanJoin == true && !Joining && !string.IsNullOrWhiteSpace(_meetingLink);
     public bool MeetingFieldEnabled => JoinStepEnabled && S?.CanJoin == true && !Joining;
     public bool JoinVisible => !Joined && S?.Phase != "leaving";
-    public bool LeaveVisible => S is not null && !S.CanJoin && !Joining;
+    // Leave cancels a join the host is holding in the waiting room.
+    public bool LeaveVisible => S is not null && !S.CanJoin && (!Joining || S.WaitingRoom);
     public bool CanEndOther => S?.CanEndOtherSession == true && S.CanJoin;
     public bool ConfirmLeaveVisible { get => _confirmLeave; private set { if (Set(ref _confirmLeave, value)) RaiseAll(); } }
     public string JoinButtonText => Joining
-        ? _joiningSince is TimeSpan since ? $"Joining… {Format.Elapsed(Now - since)}" : "Joining…"
+        ? S?.WaitingRoom == true ? "In waiting room"
+        : _joiningSince is TimeSpan since ? $"Joining… {Format.Elapsed(Now - since)}" : "Joining…"
         : "Join";
     public Tone JoinTone => Joined ? (S!.MovingRooms ? Tone.Warn : Tone.Live) : JoinError is not null ? Tone.Error : Joining ? Tone.Warn : Tone.Neutral;
     public string JoinDetail
@@ -217,6 +219,7 @@ public sealed class ConnectViewModel : ObservableObject
                     : $"Meeting {Format.MeetingId(s.MeetingId ?? "")} · waiting for the roster";
             }
             if (s.Phase == "leaving") return "Leaving the meeting…";
+            if (Joining && s.WaitingRoom) return "The host has not admitted this node yet.";
             if (Joining) return MainViewModel.PhaseWords(s.Phase) switch { var w => char.ToUpperInvariant(w[0]) + w[1..] + "…" };
             return "Not in a meeting.";
         }

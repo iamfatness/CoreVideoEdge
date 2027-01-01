@@ -627,6 +627,20 @@ public sealed class ViewModelCommandTests
     }
 
     [Fact]
+    public void WaitingRoomSaysSoAndLeaveCancelsTheJoin()
+    {
+        var (vm, _, _) = Make("""{"type":"state","phase":"joining","maxSubscriptions":8}""");
+        Assert.False(vm.Connect.LeaveVisible);                  // an ordinary join cannot be left mid-way
+        Assert.StartsWith("Joining", vm.Connect.JoinButtonText);
+        vm.Apply(EdgeState.Parse("""{"type":"state","phase":"joining","waitingRoom":true,"maxSubscriptions":8}"""));
+        Assert.True(vm.Connect.Joining);
+        Assert.Equal("In waiting room", vm.Connect.JoinButtonText);
+        Assert.True(vm.Connect.LeaveVisible);
+        vm.Apply(EdgeState.Parse("""{"type":"state","phase":"in-meeting","inMeeting":true,"maxSubscriptions":8}"""));
+        Assert.False(vm.Connect.Joining);
+    }
+
+    [Fact]
     public void RosterCountsAreAbsentUntilTheRosterIsKnown()
     {
         var (vm, _, _) = Make("""{"type":"state","phase":"joining","maxSubscriptions":8}""");

@@ -40,6 +40,8 @@
 //   COREVIDEO_FAKE_PRIMARY_COLORS        "1": three distinct animated primary colors for Sources identity QA
 //   COREVIDEO_FAKE_AUTH_DELAY_MS         synthetic SDK auth stall (0 by default, max 60000)
 //   COREVIDEO_FAKE_JOIN_DELAY_MS         synthetic meeting join stall (0 by default, max 60000)
+//   COREVIDEO_FAKE_WAITING_ROOM_MS       held in the waiting room for this long before admission
+//                                        (0 by default, max 300000; Pro #1371)
 //   COREVIDEO_FAKE_SILENT_PARTICIPANTS   N: the first N roster participants send no audio (Edge delta 3)
 //   COREVIDEO_FAKE_ROOM_MOVE_AT_MS       T: scripted breakout move T ms after join (Edge delta 4)
 //   COREVIDEO_FAKE_ROOM_MOVE_MS          time spent in the breakout room (default 4000)
@@ -1057,6 +1059,15 @@ int main(int argc, char** argv) {
                 const int ms = (std::max)(0, (std::min)(60000, std::atoi(delay)));
                 diag("synthetic-join-delay=" + std::to_string(ms));
                 std::this_thread::sleep_for(std::chrono::milliseconds(ms));
+            }
+            if (const char* held = std::getenv("COREVIDEO_FAKE_WAITING_ROOM_MS")) {
+                const int ms = (std::max)(0, (std::min)(300000, std::atoi(held)));
+                if (ms > 0) {
+                    EngineIpc::write(R"({"cmd":"debug","stage":"meeting_status","status":11,"result":0})");
+                    EngineIpc::write(R"({"cmd":"waiting_room"})");
+                    diag("synthetic-waiting-room=" + std::to_string(ms));
+                    std::this_thread::sleep_for(std::chrono::milliseconds(ms));
+                }
             }
             {
                 std::lock_guard<std::mutex> lk(g_mtx);
