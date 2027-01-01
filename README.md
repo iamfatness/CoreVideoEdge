@@ -329,3 +329,12 @@ build\bin\corevideo-edge.exe --config config\edge.example.json   # then JSON lin
 
 - [CoreVideo Pro](https://github.com/iamfatness/CoreVideoPro), the source of every lifted file (main @ `8751b8d2`)
 - [CoreVideo OBS plugin](https://github.com/iamfatness/CoreVideo)
+
+## Licence
+
+Copyright 2026-2027 John Wallace.
+
+The source is published under the [Elastic License 2.0](LICENSE). You may use, copy, change and
+share it, with three limits: you may not offer it to others as a hosted or managed service; you may
+not move, change, disable or get around its licence keys or licence checks; and you may not remove
+or hide licensing, copyright or other notices. Third-party components keep their own licences (the fonts in `app/CoreVideoEdge.Desktop/Assets/Fonts/` are SIL OFL 1.1).
