@@ -56,6 +56,10 @@ class FeedSender {
 
   // Mode and SRT settings. Empty return = accepted.
   std::string configure(FeedMode mode, const SrtSettings& srt, const std::string& nodeName);
+  // True: automatic SRT encodes with libx264 so hardware ISO writers keep the
+  // GPU encoder sessions (issue #14). A change restarts automatic SRT feeds.
+  void keepGpuForIsos(bool on);
+  [[nodiscard]] bool keepingGpuForIsos() const;
   void setSlots(const std::string& shmPrefix, std::vector<FeedSlotSpec> slots);
   void stopAll();
 
@@ -71,6 +75,7 @@ class FeedSender {
   mutable std::mutex mutex_;
   FeedMode mode_ = FeedMode::Off;
   SrtSettings srt_;
+  bool keepGpu_ = false;
   std::string nodeName_;
   std::filesystem::path ffmpeg_;
   std::string shmPrefix_;

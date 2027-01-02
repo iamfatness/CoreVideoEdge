@@ -84,7 +84,8 @@ public sealed record EdgeFeeds(
     int? SrtLatencyMs,
     bool? SrtEncrypted,
     IReadOnlyList<EdgeFeedSlot> Slots,
-    bool? SrtSoftware = null);
+    bool? SrtSoftware = null,
+    bool? SrtReservedForIsos = null);  // automatic SRT on CPU so hardware ISOs keep the GPU
 
 // Comms: Zoom talkback from this node's own participant (docs/PROTOCOL.md
 // "Comms state"). Absent until the engine has reported comms at all.
@@ -296,7 +297,8 @@ public sealed record EdgeState
                     SN(x, "encoder"), LN(x, "discardedAudioFrames"), LN(x, "droppedVideoSlots"))).ToList()
                 : new List<EdgeFeedSlot>();
             feeds = new EdgeFeeds(S(fd, "mode", "off"), SN(fd, "srtHost"), (int?)LN(fd, "srtBasePort"),
-                (int?)LN(fd, "srtLatencyMs"), BN(fd, "srtEncrypted"), slots, BN(fd, "srtSoftware"));
+                (int?)LN(fd, "srtLatencyMs"), BN(fd, "srtEncrypted"), slots, BN(fd, "srtSoftware"),
+                BN(fd, "srtReservedForIsos"));
         }
 
         EdgeComms? comms = null;

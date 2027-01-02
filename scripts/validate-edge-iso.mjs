@@ -401,7 +401,7 @@ async function main() {
   }
   if (feeds && !concurrent) await checkFeeds(pickIds);
   const setup = () => concurrent ? startReceivers({mode: feeds, state: () => state, send,
-    check, waitFor, sleep, listeners: listenersInUse, seconds, fps, cycle, srtSoftware, bin, outDir, secret: srtSecret,
+    check, waitFor, sleep, listeners: listenersInUse, seconds, fps, cycle, srtSoftware, isoHardware: !software, bin, outDir, secret: srtSecret,
     ffprobe, leaked: () => stateLeaked || diagnostics.leaked}) : null;
   const folder = await send('set-record-folder', { path: outDir });
   check(folder.ok, `record folder set to ${outDir}`);

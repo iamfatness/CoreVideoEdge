@@ -206,6 +206,8 @@ file in the same change as any substantive work.
   reuse. Each sender runs in a private Windows job with its FFmpeg child.
   node scripts/stall-lab.mjs relay 65 --isolated --sources=2 exercises a blocked
   sender without sending media to the network. The optional srtSoftware setting affects only FFmpeg relay encoding.
+  Automatic SRT uses libx264 while hardware ISOs are armed (srtReservedForIsos, issue #14): eight NVENC
+  feeds pushed four of eight ISOs onto the software encoder. It switches only between takes and restarts the feeds.
   Test with --srt-software separately from ISO software fallback.
   The synthetic CFR slate spans one output period plus one input picture.
   Analyze its leading edge. Keep synthetic cadence and timing evidence in results.json.

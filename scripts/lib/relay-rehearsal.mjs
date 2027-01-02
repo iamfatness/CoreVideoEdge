@@ -6,7 +6,7 @@ import { runTool } from './validator-control.mjs';
 // Synthetic reception only. Use a separate process per slot, bound to loopback
 // for SRT. The node must continue writing when one receiver goes away.
 export async function startReceivers({mode, state, send, check, waitFor, sleep, listeners, seconds, fps,
-                                       cycle, srtSoftware, bin, outDir, secret, ffprobe, leaked}) {
+                                       cycle, srtSoftware, isoHardware, bin, outDir, secret, ffprobe, leaked}) {
   const ndi = mode === 'ndi';
   const slots = state().subscriptions.map(s => s.slot);
   const all = [];
@@ -58,9 +58,14 @@ export async function startReceivers({mode, state, send, check, waitFor, sleep, 
   check(complete(), 'receivers connected before the take');
   const start = feeds().map(f => ({...f}));
   if (!ndi) {
-    check(state().feeds.srtSoftware === srtSoftware && start.length === slots.length &&
-      start.every(f => srtSoftware ? f.encoder === 'libx264' : ['nvenc','libx264'].includes(f.encoder)),
-      'requested SRT path ' + (srtSoftware ? 'CPU' : 'automatic') + ', measured ' + start.map(f => f.encoder).join(', '));
+    // Every validator source is armed, so automatic SRT keeps the GPU for hardware ISOs (issue #14).
+    const reserved = !srtSoftware && isoHardware;
+    const cpu = srtSoftware || reserved;
+    check(state().feeds.srtSoftware === srtSoftware && state().feeds.srtReservedForIsos === reserved &&
+      start.length === slots.length &&
+      start.every(f => cpu ? f.encoder === 'libx264' : ['nvenc','libx264'].includes(f.encoder)),
+      'requested SRT path ' + (srtSoftware ? 'CPU' : reserved ? 'automatic, CPU to keep the GPU for ISOs' : 'automatic') +
+      ', measured ' + start.map(f => f.encoder).join(', '));
   }
   let disrupted = false;
   let resumed = false;
@@ -96,7 +101,8 @@ export async function startReceivers({mode, state, send, check, waitFor, sleep, 
           const accounted = disruptedSlot && priorDiscarded === initial.discardedAudioFrames &&
             f?.discardedAudioFrames === discardedAtReconnect && discarded >= 0;
           check(Number.isSafeInteger(discarded) && (accounted || discarded === 0) &&
-            (srtSoftware ? f?.encoder === 'libx264' : f?.encoder === initial.encoder),
+            (srtSoftware || !isoHardware ? f?.encoder === (srtSoftware ? 'libx264' : initial.encoder)
+              : f?.encoder === 'libx264'),
             'S' + initial.slot + ' SRT ' + f?.encoder + ', discarded audio frames ' + discarded +
             (disruptedSlot ? ' including deliberate disconnect' : ''));
         }

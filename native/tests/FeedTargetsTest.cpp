@@ -125,6 +125,13 @@ TEST(SrtFeedArgs, RateIsThirtyOrSixtyWithAKeyframeEachSecond) {
   EXPECT_TRUE(hasPair(other, L"-g", L"30"));
 }
 
+TEST(SrtFeedArgs, AutomaticSrtKeepsTheGpuWhileHardwareIsosAreArmed) {
+  EXPECT_TRUE(srtKeepsGpuForIsos(true, 1));
+  EXPECT_TRUE(srtKeepsGpuForIsos(true, 8));
+  EXPECT_FALSE(srtKeepsGpuForIsos(true, 0));   // nothing to record: NVENC stays available
+  EXPECT_FALSE(srtKeepsGpuForIsos(false, 8));  // software ISOs need no GPU sessions
+}
+
 TEST(SrtFeedArgs, PacerCatchesUpTwoSecondsAndCountsLongerStalls) {
   // Within the bound: no resync, the missed slots are written as repeats.
   EXPECT_FALSE(srtPacerStep(0, 30).resync);

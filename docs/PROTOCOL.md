@@ -189,7 +189,7 @@ estimated or defaulted for display.
 ## Feeds state
 
 `feeds: { "mode": "off|ndi|srt", "srtHost", "srtBasePort", "srtLatencyMs",
-"srtEncrypted": bool, "srtSoftware": bool, "slots": [ { "slot", "target" (NDI name or SRT URL with
+"srtEncrypted": bool, "srtSoftware": bool, "srtReservedForIsos": bool, "slots": [ { "slot", "target" (NDI name or SRT URL with
 the passphrase redacted), "state": "starting|waiting|sending|stopping|failed",
 "framesSent", "framesSkipped" (delivered by Zoom, superseded before they could
 be sent), "audioSeconds", "receivers" (NDI: connected receivers, measured by
@@ -205,8 +205,13 @@ repeats of the latest picture so the video keeps pace with the audio.
 SRT video is BT.709 limited range and labelled as such. These counters describe the sender. Verify actual receivers separately.
 
 Nodes publishing `srtSoftware` accept it as a boolean on set-feeds. True uses
-libx264 to reserve hardware sessions for ISO recording. False (default) tries
-NVENC, then libx264 if NVENC cannot open. Omission preserves the prior choice.
+libx264 to reserve hardware sessions for ISO recording. False (default) is
+automatic: libx264 while hardware ISO encoding is configured and any ISO is
+armed, otherwise NVENC, then libx264 if NVENC cannot open. Consumer GPUs cap
+encoder sessions, and NVENC feeds opened first pushed ISOs onto the software
+encoder. `srtReservedForIsos` is true while automatic SRT is on the CPU for
+that reason. The choice changes only while no take is running, and a change
+restarts the SRT feeds. Omission preserves the prior choice.
 Use the Pro hostname, IPv4 or bracketed IPv6 address without a URL, port or query.
 Updating settings restarts the feeds. Rehearse the exact profile again.
 

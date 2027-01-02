@@ -427,6 +427,23 @@ std::string FeedSender::configure(FeedMode mode, const SrtSettings& srt, const s
   return {};
 }
 
+void FeedSender::keepGpuForIsos(bool on) {
+  {
+    std::lock_guard<std::mutex> lock(mutex_);
+    if (on == keepGpu_) return;
+    keepGpu_ = on;
+    // Only an automatic SRT feed changes encoder; restart it on the new one.
+    if (mode_ == FeedMode::Srt && !srt_.software)
+      for (auto& [slot, worker] : workers_) worker->running = false;
+  }
+  reconcile();
+}
+
+bool FeedSender::keepingGpuForIsos() const {
+  std::lock_guard<std::mutex> lock(mutex_);
+  return keepGpu_;
+}
+
 void FeedSender::setSlots(const std::string& shmPrefix, std::vector<FeedSlotSpec> slots) {
   {
     std::lock_guard<std::mutex> lock(mutex_);
@@ -467,8 +484,9 @@ void FeedSender::reconcile() {
     worker->health.target = mode_ == FeedMode::Ndi ? ndiFeedName(nodeName_, w.slot) : srtUrl(srt_, w.slot, true);
     worker->health.state = "starting";
     auto* raw = worker.get();
-    worker->thread = std::thread([raw, mode = mode_, settings = mode_ == FeedMode::Srt ? srt_ : SrtSettings{},
-                                  ffmpeg = ffmpeg_] {
+    auto settings = mode_ == FeedMode::Srt ? srt_ : SrtSettings{};
+    if (mode_ == FeedMode::Srt && keepGpu_) settings.software = true;
+    worker->thread = std::thread([raw, mode = mode_, settings = std::move(settings), ffmpeg = ffmpeg_] {
       try { raw->supervise(mode, settings, ffmpeg); }
       catch (...) {
         raw->released = false;
