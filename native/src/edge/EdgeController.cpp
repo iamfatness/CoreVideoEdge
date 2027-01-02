@@ -6,6 +6,7 @@
 #include "edge/SteadyClock.h"
 #include "edge/JoinFailureText.h"
 #include "edge/CommsRelay.h"
+#include "edge/SrtFeedArgs.h"
 
 #include <algorithm>
 #include <cstdlib>
@@ -516,12 +517,15 @@ void EdgeController::pollPreflight() {
         (options_.config.hardwareEncode ? "hardware requested" : "software requested");
     if (combined) load += ", " + std::to_string(slots.size()) + " " + (mode == FeedMode::Srt ? "SRT" : "NDI") + " feeds";
     const bool softwareRelay = mode == FeedMode::Srt && feeds_.srt().software;
-    if (mode == FeedMode::Srt) load += softwareRelay ? " on CPU" : " with automatic encoding";
+    const bool keptGpu = mode == FeedMode::Srt && !softwareRelay &&
+        srtKeepsGpuForIsos(options_.config.hardwareEncode, static_cast<int>(armed));
+    if (mode == FeedMode::Srt)
+      load += softwareRelay ? " on CPU" : keptGpu ? " on CPU, keeping the GPU for ISOs" : " with automatic encoding";
     load += ". Encoder capacity unverified.";
     std::string next = "Test this load with generated media. Check each encoder for software fallback.";
     if (combined && slots.size() >= 8 && armed >= 8)
       next = mode == FeedMode::Srt
-        ? (softwareRelay ? "Eight-way SRT on CPU is unqualified. Test CPU load and all receivers."
+        ? (softwareRelay || keptGpu ? "Eight-way SRT on CPU is unqualified. Test CPU load and all receivers."
                          : "Eight-way SRT is unqualified. Rehearse CPU relay encoding to reserve hardware for ISOs.")
         : "Eight-way NDI is unqualified. Check for skipped relay frames with all receivers connected.";
     checks.emplace_back(Json::Object{{"name","encoder"}, {"severity","warning"}, {"evidence",load}, {"action",next}});
@@ -1312,6 +1316,13 @@ void EdgeController::tick() {
     for (const auto& s : book_.selections()) if (s.present)
       feedSlots.push_back({s.slot, sourceKey(s.slot), s.participantId, s.displayName, s.fps});
   }
+  // Automatic SRT leaves the GPU encoder sessions to hardware ISOs (issue #14).
+  // Held while a take runs: arming is fixed then, and a switch restarts feeds.
+  if (!take_.busy()) {
+    const auto& selections = book_.selections();
+    const auto armed = std::count_if(selections.begin(), selections.end(), [](const auto& s) { return s.iso; });
+    feeds_.keepGpuForIsos(srtKeepsGpuForIsos(options_.config.hardwareEncode, static_cast<int>(armed)));
+  }
   feeds_.setSlots(engine_.shmPrefix(), std::move(feedSlots));
 }
 
@@ -1364,6 +1375,7 @@ Json EdgeController::buildState() const {
     const auto srt = feeds_.srt();
     Json::Object feeds{{"mode", feedModeName(feeds_.mode())}};
     feeds.emplace("srtSoftware", srt.software);
+    feeds.emplace("srtReservedForIsos", feeds_.mode() == FeedMode::Srt && !srt.software && feeds_.keepingGpuForIsos());
     if (!srt.host.empty()) {
       feeds.emplace("srtHost", srt.host);
       feeds.emplace("srtBasePort", static_cast<double>(srt.basePort));

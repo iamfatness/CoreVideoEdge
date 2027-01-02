@@ -96,7 +96,7 @@ public sealed class FeedsViewModel : ObservableObject
             if (f.Slots.Any(s => s.State == "failed")) return Tone.Error;
             return f.Slots.All(s => s.State == "sending" && s.Connected != false && !(s.DiscardedAudioFrames > 0) &&
                 !(s.DroppedVideoSlots > 0) &&
-                (s.Encoder != "libx264" || f.SrtSoftware == true)) ? Tone.Live : Tone.Warn;
+                (s.Encoder != "libx264" || f.SrtSoftware == true || f.SrtReservedForIsos == true)) ? Tone.Live : Tone.Warn;
         }
     }
     public string? FirstError => F?.Slots.FirstOrDefault(s => s.Error is not null)?.Error;

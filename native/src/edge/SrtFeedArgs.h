@@ -73,4 +73,10 @@ inline SrtPacerStep srtPacerStep(std::int64_t lateUs, int fps) {
   return step;
 }
 
+// Automatic SRT encodes with libx264 while hardware ISO recording is armed
+// (issue #14). Consumer GPUs cap encoder sessions: eight NVENC feeds opened
+// first left four of eight ISOs on the software encoder, at ~740 MB each
+// against ~145 MB in hardware.
+inline bool srtKeepsGpuForIsos(bool isoHardware, int armedIsos) { return isoHardware && armedIsos > 0; }
+
 }  // namespace corevideo::edge
